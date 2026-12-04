@@ -9,7 +9,6 @@ extend-exclude = [
     "assets/registry.json",
     ".agents/skills/",
     ".claude/skills/",
-    "docs/research_notes/",
 ]
 
 [default]
