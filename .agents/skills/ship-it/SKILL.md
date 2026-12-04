@@ -1,5 +1,5 @@
 ---
-name: ship
+name: ship-it
 description: Commit, push, and watch the GitHub CI run until it passes. Use when asked to commit and push, watch or observe CI, or fix CI until it passes.
 ---
 
