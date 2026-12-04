@@ -1,4 +1,4 @@
-//! Application themes: twelve-color YAML files (`docs/design/new_color_themes.md`)
+//! Application themes: twelve-color YAML files
 //! projected onto Kit's global theme for every window.
 use anyhow::{Context as _, Result, bail};
 use gpui_kit::{

@@ -1,4 +1,4 @@
-//! The Islands layout (docs/design/DESIGN.md): the window header, the left
+//! The Islands layout: the window header, the left
 //! island (mode rail and chat list), the main area, and the right island (the
 //! side pane and its rail).
 use super::*;
