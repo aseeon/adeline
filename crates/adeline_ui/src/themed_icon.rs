@@ -35,13 +35,6 @@ impl InteractiveElement for ThemedIcon {
     }
 }
 
-impl IntoElement for ThemedIcon {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for ThemedIcon {
     type RequestLayoutState = <Svg as Element>::RequestLayoutState;
     type PrepaintState = <Svg as Element>::PrepaintState;

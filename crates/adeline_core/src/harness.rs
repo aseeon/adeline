@@ -461,9 +461,8 @@ fn strings(value: &Value) -> Vec<String> {
 }
 
 fn search_path() -> Vec<PathBuf> {
-    let mut dirs: Vec<_> = std::env::var_os("PATH")
-        .map(|path| std::env::split_paths(&path).collect())
-        .unwrap_or_default();
+    let mut dirs: Vec<_> =
+        std::env::var_os("PATH").map_or_default(|path| std::env::split_paths(&path).collect());
     for (variable, folder) in [
         ("LOCALAPPDATA", "omp"),
         ("APPDATA", "npm"),
@@ -692,7 +691,7 @@ mod tests {
         assert_eq!(harnesses[1].executables, ["opencode"]);
         assert_eq!(harnesses[1].arguments, ["acp"]);
         assert_eq!(harnesses[2].executables, ["codex-acp"]);
-        assert!(harnesses[2].arguments.is_empty());
+        assert_eq!(harnesses[2].arguments, [] as [String; 0]);
         assert_eq!(
             harnesses[2].package.as_deref(),
             Some("@agentclientprotocol/codex-acp")

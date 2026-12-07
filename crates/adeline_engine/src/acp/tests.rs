@@ -193,7 +193,7 @@ fn switching_while_idle_sets_the_option_and_while_stopped_waits_for_setup() {
         value: "xai/grok".into(),
     });
     assert_eq!(worker.config.selections.model, "xai/grok");
-    assert!(methods(&sent).is_empty());
+    assert_eq!(methods(&sent), [] as [&str; 0]);
 }
 
 #[test]
@@ -357,7 +357,7 @@ fn unavailable_saved_model_fails_before_prompt() {
     worker.refresh_options();
     events(&received);
     worker.send_prompt();
-    assert!(methods(&sent).is_empty());
+    assert_eq!(methods(&sent), [] as [&str; 0]);
     worker.configure_next();
     assert!(worker.active.is_none());
     assert!(matches!(

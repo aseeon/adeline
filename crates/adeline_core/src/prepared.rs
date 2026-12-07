@@ -368,7 +368,7 @@ mod tests {
             ids(rail(&catalog, false, false, Some(1), NOW)),
             ["waiting", "older"]
         );
-        assert!(rail(&Vec::new(), true, true, None, NOW).is_empty());
+        assert_eq!(rail(&Vec::new(), true, true, None, NOW), [] as [usize; 0]);
     }
 
     #[test]

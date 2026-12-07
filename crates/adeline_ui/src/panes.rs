@@ -766,11 +766,3 @@ impl Element for Glide {
         }
     }
 }
-
-impl IntoElement for Glide {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}

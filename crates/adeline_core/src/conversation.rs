@@ -392,8 +392,7 @@ pub fn read_attachment(path: &std::path::Path) -> anyhow::Result<Attachment> {
 pub fn mime_for(name: &str) -> &'static str {
     let extension = name
         .rsplit_once('.')
-        .map(|(_, extension)| extension.to_ascii_lowercase())
-        .unwrap_or_default();
+        .map_or_default(|(_, extension)| extension.to_ascii_lowercase());
     match extension.as_str() {
         "png" => "image/png",
         "jpg" | "jpeg" => "image/jpeg",

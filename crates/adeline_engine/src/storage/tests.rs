@@ -117,10 +117,10 @@ fn streamed_events_wait_in_memory_until_the_batch_is_due() {
             TranscriptEvent::new("assistant_chunk", serde_json::json!({"text":"a"})),
         )
         .unwrap();
-    assert!(store.flush_due().is_empty());
+    assert_eq!(store.flush_due(), [] as [(String, String); 0]);
     assert_eq!(fs::read_to_string(&transcript).unwrap(), "");
     std::thread::sleep(std::time::Duration::from_millis(FLUSH_INTERVAL_MS + 20));
-    assert!(store.flush_due().is_empty());
+    assert_eq!(store.flush_due(), [] as [(String, String); 0]);
     assert_eq!(fs::read_to_string(&transcript).unwrap().lines().count(), 1);
     store
         .queue_event(
@@ -246,11 +246,11 @@ fn reconcile_takes_in_outside_changes_but_not_busy_conversations() {
         .create_conversation(&project, &agent(), launch(), Vec::new(), "Busy")
         .unwrap();
     let none = std::collections::HashSet::new();
-    assert!(
+    assert_eq!(
         store
             .reconcile(open_store(&test), &none, &none)
-            .conversations
-            .is_empty()
+            .conversations,
+        [] as [String; 0]
     );
     for id in [&quiet, &busy] {
         let mut writer = open_store(&test);
@@ -272,7 +272,10 @@ fn reconcile_takes_in_outside_changes_but_not_busy_conversations() {
     assert_eq!(changes.projects.len(), 1);
     assert_eq!(changes.projects[0].config.name, "Second");
     assert_eq!(store.conversation(&quiet).unwrap().events.len(), 1);
-    assert!(store.conversation(&busy).unwrap().events.is_empty());
+    assert_eq!(
+        store.conversation(&busy).unwrap().events,
+        [] as [TranscriptEvent; 0]
+    );
 }
 
 fn conversation_with(test: &Path, events: &[(&str, Value)]) -> (ProjectStore, String) {
@@ -436,12 +439,9 @@ fn write_failure_retains_events_and_explicit_retry_appends_once() {
     fs::remove_dir(&transcript).unwrap();
     fs::rename(&backup, &transcript).unwrap();
     store.retry_unsaved(&conversation).unwrap();
-    assert!(
-        store
-            .conversation(&conversation)
-            .unwrap()
-            .unsaved_events
-            .is_empty()
+    assert_eq!(
+        store.conversation(&conversation).unwrap().unsaved_events,
+        [] as [TranscriptEvent; 0]
     );
     assert!(
         store

@@ -247,7 +247,7 @@ impl Lifecycle {
         live.recovering_storage = self.recovering();
         live.replacement = self.after() == Some(After::Replacement);
         live.auth_required = self.after() == Some(After::LoginRequired);
-        live.permission = turn.map(|turn| turn.permission.clone()).unwrap_or_default();
+        live.permission = turn.map_or_default(|turn| turn.permission.clone());
         live.progress = if self.restarting() {
             Some("Restarting the agent…".into())
         } else if closing.is_some() {

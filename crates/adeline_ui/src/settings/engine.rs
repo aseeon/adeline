@@ -294,7 +294,7 @@ fn state_text(state: &client::State) -> String {
         state => format!(
             "{}{}",
             state.label(),
-            state.detail().map(|d| format!(": {d}")).unwrap_or_default()
+            state.detail().map_or_default(|d| format!(": {d}"))
         ),
     }
 }

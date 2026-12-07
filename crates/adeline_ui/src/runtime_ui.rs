@@ -216,8 +216,7 @@ impl Adeline {
 
     pub(super) fn conversation_options(&self) -> Vec<conversation::SessionOption> {
         self.current_live()
-            .map(|live| live.options.clone())
-            .unwrap_or_default()
+            .map_or_default(|live| live.options.clone())
     }
 
     pub(super) fn set_option(

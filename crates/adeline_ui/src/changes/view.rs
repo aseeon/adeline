@@ -843,8 +843,7 @@ fn change_label(name: &str, change: Option<&Change>) -> String {
     let from = change
         .old_path
         .as_ref()
-        .map(|old| format!(", from {old}"))
-        .unwrap_or_default();
+        .map_or_default(|old| format!(", from {old}"));
     format!(
         "{name}, {}, {}{from}",
         status_name(change.status),

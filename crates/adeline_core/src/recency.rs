@@ -33,7 +33,12 @@ pub fn parse(stamp: &str) -> Option<i64> {
         return Some(at.as_second());
     }
     let date = Date::strptime("%Y-%m-%d", stamp).ok()?;
-    Some(date.to_zoned(TimeZone::UTC).ok()?.timestamp().as_second())
+    Some(
+        date.to_zoned_datetime(TimeZone::UTC)
+            .ok()?
+            .timestamp()
+            .as_second(),
+    )
 }
 
 pub fn period(at: i64, now: i64) -> Period {
@@ -83,9 +88,7 @@ fn label_in(at: i64, now: i64, zone: &TimeZone) -> String {
 }
 
 pub fn iso(at: i64) -> String {
-    Timestamp::from_second(at)
-        .map(|at| at.to_string())
-        .unwrap_or_default()
+    Timestamp::from_second(at).map_or_default(|at| at.to_string())
 }
 
 #[cfg(test)]

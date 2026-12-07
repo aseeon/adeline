@@ -711,9 +711,7 @@ fn theme_picker(
 }
 
 fn engine_settings_of(machine: &str, cx: &App) -> protocol::EngineSettings {
-    client::get(machine, cx)
-        .map(|c| c.settings.clone())
-        .unwrap_or_default()
+    client::get(machine, cx).map_or_default(|c| c.settings.clone())
 }
 
 impl SettingsWindow {

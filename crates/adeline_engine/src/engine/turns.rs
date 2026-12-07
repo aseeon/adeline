@@ -469,8 +469,7 @@ impl Engine {
         let parked = lifecycle.phase.agent().is_some();
         let context = self
             .locate(id)
-            .map(|thread| history_text(&thread.messages))
-            .unwrap_or_default();
+            .map_or_default(|thread| history_text(&thread.messages));
         if !self.ensure_driver(id) {
             self.send_live(id);
             return Err("Could not load this conversation's saved agent settings.".into());

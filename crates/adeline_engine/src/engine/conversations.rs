@@ -194,8 +194,8 @@ impl Engine {
                 .fork_conversation(id, message)
                 .map_err(|e| format!("{e:#}"))?;
             let saved = store.conversation(&fork);
-            let live = saved.map(live_for).unwrap_or_default();
-            let lifecycle = saved.map(lifecycle_for).unwrap_or_default();
+            let live = saved.map_or_default(live_for);
+            let lifecycle = saved.map_or_default(lifecycle_for);
             Ok::<_, String>((fork, live, lifecycle))
         })?;
         self.touched.insert(fork.clone(), Instant::now());

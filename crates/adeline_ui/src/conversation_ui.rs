@@ -724,15 +724,13 @@ impl Adeline {
             return Vec::new();
         }
         let typed = typed.to_lowercase();
-        self.current_live()
-            .map(|live| {
-                live.commands
-                    .iter()
-                    .filter(|command| command.name.to_lowercase().contains(&typed))
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default()
+        self.current_live().map_or_default(|live| {
+            live.commands
+                .iter()
+                .filter(|command| command.name.to_lowercase().contains(&typed))
+                .cloned()
+                .collect()
+        })
     }
 
     pub(super) fn slash_list(&self, cx: &Context<Self>) -> Option<AnyElement> {
@@ -989,10 +987,7 @@ impl Adeline {
     }
 
     fn plan_panel(&self, cx: &Context<Self>) -> AnyElement {
-        let steps = self
-            .current_live()
-            .map(|live| live.todo.clone())
-            .unwrap_or_default();
+        let steps = self.current_live().map_or_default(|live| live.todo.clone());
         plan_list(&steps, cx).size_full().into_any_element()
     }
 

@@ -232,8 +232,7 @@ pub fn mode_description(profile: Option<&Profile>, mode: &str, given: &str) -> S
     }
     profile
         .and_then(|profile| profile.mode_notes.iter().find(|(id, _)| *id == mode))
-        .map(|(_, note)| (*note).to_owned())
-        .unwrap_or_default()
+        .map_or_default(|(_, note)| (*note).to_owned())
 }
 
 #[cfg(test)]

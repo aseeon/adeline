@@ -257,9 +257,7 @@ fn worked_since_prompt(conversation: &storage::StoredConversation) -> bool {
 
 fn prompt_files(conversation: &storage::StoredConversation) -> Vec<Attachment> {
     let thread = conversation.to_thread();
-    last_user(conversation, &thread)
-        .map(|i| thread.messages[i].attachments.clone())
-        .unwrap_or_default()
+    last_user(conversation, &thread).map_or_default(|i| thread.messages[i].attachments.clone())
 }
 
 fn live_for(conversation: &storage::StoredConversation) -> Live {
@@ -294,9 +292,7 @@ fn live_for(conversation: &storage::StoredConversation) -> Live {
             .iter()
             .rposition(|message| message.role == MessageRole::Assistant && message.read),
         error,
-        last_prompt: last_user
-            .map(|i| thread.messages[i].text.clone())
-            .unwrap_or_default(),
+        last_prompt: last_user.map_or_default(|i| thread.messages[i].text.clone()),
         worked: last_user.is_some()
             && (conversation.interrupted || worked_since_prompt(conversation)),
         ..Default::default()

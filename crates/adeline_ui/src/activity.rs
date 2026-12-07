@@ -124,12 +124,11 @@ pub(super) fn clock(ms: u64) -> String {
     i64::try_from(ms)
         .ok()
         .and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok())
-        .map(|at| {
-            at.to_zoned(jiff::tz::TimeZone::system())
+        .map_or_default(|at| {
+            at.to_zoned_datetime(jiff::tz::TimeZone::system())
                 .strftime("%-I:%M:%S %p")
                 .to_string()
         })
-        .unwrap_or_default()
 }
 
 fn first_line(text: &str) -> &str {

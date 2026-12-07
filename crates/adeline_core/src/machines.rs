@@ -340,7 +340,7 @@ mod tests {
             ..Store::default()
         });
         add("Box", "me@box").unwrap_err();
-        assert!(remotes().is_empty());
+        assert_eq!(remotes(), [] as [Machine; 0]);
         set_checked("other", true).unwrap_err();
         assert_eq!(checked(), [LOCAL]);
     }

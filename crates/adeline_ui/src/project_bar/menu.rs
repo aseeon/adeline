@@ -296,7 +296,6 @@ impl Adeline {
         clear_input(&self.project_search, window, cx);
         self.project_highlight = None;
         self.menu = Some("projects");
-        window.focus(&self.project_search.focus_handle(cx), cx);
         self.header_region.update(cx, |_, cx| cx.notify());
         cx.notify();
     }
@@ -451,8 +450,7 @@ fn row_status(project: &Workspace, open: bool, now: i64, cx: &App) -> AnyElement
                 project
                     .config
                     .opened_at
-                    .map(|at| recency::label(at, now))
-                    .unwrap_or_default(),
+                    .map_or_default(|at| recency::label(at, now)),
             )
             .into_any_element()
     }

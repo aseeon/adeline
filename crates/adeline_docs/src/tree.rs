@@ -178,7 +178,7 @@ mod tests {
         let found = tree.search("scpdoc");
         assert_eq!(shown(&found), ["docs/", "  scope-docs-mode.md"]);
         assert!(found[0].open);
-        assert!(tree.search("zzzz").is_empty());
+        assert_eq!(tree.search("zzzz"), [] as [Row; 0]);
         assert_eq!(tree.search("").len(), tree.rows(&tree_folders(&tree)).len());
     }
 
@@ -194,7 +194,7 @@ mod tests {
         let tree = Tree::new(many);
         let started = std::time::Instant::now();
         for query in ["n", "no", "not", "note", "note-9", "area4/note-99"] {
-            assert!(!tree.search(query).is_empty());
+            assert_ne!(tree.search(query), [] as [Row; 0]);
         }
         assert!(started.elapsed() < std::time::Duration::from_secs(2));
     }

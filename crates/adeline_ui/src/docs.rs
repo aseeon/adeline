@@ -1754,7 +1754,7 @@ impl Adeline {
                 &machine,
                 &id.clone(),
                 Command::ReadImage {
-                    project_id: id.clone(),
+                    project_id: id,
                     path: path.clone(),
                 },
                 cx,

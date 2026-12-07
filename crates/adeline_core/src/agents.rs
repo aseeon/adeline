@@ -575,8 +575,8 @@ permission_mode: AllowEverything
             fs::write(file(&root, id), text).unwrap();
         }
         let mut catalog = open_catalog(&root, false);
-        assert!(catalog.entries.is_empty());
-        assert!(catalog.errors.is_empty());
+        assert_eq!(catalog.entries, [] as [AgentEntry; 0]);
+        assert_eq!(catalog.errors, [] as [String; 0]);
         assert_eq!(fs::read_to_string(file(&root, "josh")).unwrap(), old);
         assert_eq!(fs::read_to_string(file(&root, "old")).unwrap(), older);
         catalog.save(None, agent("Josh"), None, false).unwrap_err();

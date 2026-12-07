@@ -118,12 +118,11 @@ pub fn conversations(home: &Path, project: &str) -> Vec<String> {
             .join(project)
             .join("conversations"),
     )
-    .map(|entries| {
+    .map_or_default(|entries| {
         entries
             .filter_map(|entry| Some(entry.ok()?.file_name().to_string_lossy().into_owned()))
             .collect()
     })
-    .unwrap_or_default()
 }
 
 pub fn windows_subsystem(exe: &Path) -> u16 {

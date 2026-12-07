@@ -20,9 +20,11 @@ GPUI redraws a notified view and every view above it, and a cached view that red
 - A reply keeps its own text view, which gets only the newly streamed tail (`Thread::stream` only appends). The Kit then parses only the last block again, not the whole reply. The view's key includes `created_at`, so a reply replaced at the same index starts a new view.
 - Looping animations run at `ANIMATION_FPS`, and `spinner` is the Kit's `Spinner` with that cap.
 
-## Dialogs
+## Dialogs and menus
 
 The Kit keeps a closed dialog drawn while it fades out. A newer modal may be open by then, so a stale dialog draws nothing in place of the newer modal's content (`ModalContent` in `views.rs`).
+
+The projects menu leaves focusing its search field to the Kit's `Popover` (`track_focus`). The Popover records the focus it found when it opened and gives it back when it closes. If we focused the field first, the Popover would record the field itself, and closing the menu would focus a field that is no longer drawn. Since GPUI Kit 0.12 that handback runs after the frame, so `Adeline`'s focus-lost listener can't repair it.
 
 ## Window chrome
 

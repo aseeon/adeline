@@ -157,12 +157,11 @@ fn edited_at(ms: u64) -> String {
     i64::try_from(ms)
         .ok()
         .and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok())
-        .map(|at| {
-            at.to_zoned(jiff::tz::TimeZone::system())
+        .map_or_default(|at| {
+            at.to_zoned_datetime(jiff::tz::TimeZone::system())
                 .strftime("%b %-d, %H:%M")
                 .to_string()
         })
-        .unwrap_or_default()
 }
 
 impl Adeline {
@@ -1016,9 +1015,7 @@ impl Adeline {
         state: Option<&Entity<component::command::CommandState>>,
         cx: &App,
     ) -> Vec<(String, String, Option<String>)> {
-        let query = state
-            .map(|state| state.read(cx).query(cx).to_lowercase())
-            .unwrap_or_default();
+        let query = state.map_or_default(|state| state.read(cx).query(cx).to_lowercase());
         let threads = &self.workspace().threads;
         let records: Vec<_> = threads.iter().map(Thread::search_record).collect();
         let criteria = prepared::Criteria {

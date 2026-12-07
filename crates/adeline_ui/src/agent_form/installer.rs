@@ -202,8 +202,7 @@ impl AgentForm {
         let name = profile.map_or_else(|| catalog.label(id, ""), |p| p.name.to_owned());
         let website = catalog
             .get(id)
-            .map(|harness| harness.website.clone())
-            .unwrap_or_default();
+            .map_or_default(|harness| harness.website.clone());
         let node_missing =
             profile.is_some_and(|p| p.install.needs_node) && catalog.node.npm.is_none();
         let mut status = col().gap_2().child(

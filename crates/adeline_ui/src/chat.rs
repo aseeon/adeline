@@ -370,8 +370,8 @@ pub(super) fn message_time(stamp: &str) -> Option<String> {
     let at = recency::parse(stamp)?;
     let local = jiff::Timestamp::from_second(at)
         .ok()?
-        .to_zoned(jiff::tz::TimeZone::system());
-    let today = jiff::Zoned::now().date();
+        .to_zoned_datetime(jiff::tz::TimeZone::system());
+    let today = jiff::ZonedDateTime::now().date();
     let format = if local.date() == today {
         "%-I:%M %p"
     } else if local.year() == today.year() {

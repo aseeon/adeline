@@ -131,8 +131,7 @@ fn with_path(folder: &Path) -> std::ffi::OsString {
     let mut paths = vec![folder.to_path_buf()];
     paths.extend(
         std::env::var_os("PATH")
-            .map(|path| std::env::split_paths(&path).collect::<Vec<_>>())
-            .unwrap_or_default(),
+            .map_or_default(|path| std::env::split_paths(&path).collect::<Vec<_>>()),
     );
     std::env::join_paths(paths).unwrap_or_default()
 }

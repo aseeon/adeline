@@ -237,7 +237,7 @@ pub fn demo_traffic(id: &str) -> Vec<crate::conversation::TrafficEntry> {
         .live
         .into_iter()
         .find(|demo| demo.thread_id == id)
-        .map(|demo| {
+        .map_or_default(|demo| {
             let count = demo.traffic.len() as u64;
             demo.traffic
                 .into_iter()
@@ -248,7 +248,6 @@ pub fn demo_traffic(id: &str) -> Vec<crate::conversation::TrafficEntry> {
                 })
                 .collect()
         })
-        .unwrap_or_default()
 }
 
 pub fn load() -> Vec<Workspace> {

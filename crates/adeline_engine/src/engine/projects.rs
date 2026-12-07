@@ -346,8 +346,7 @@ impl Engine {
     pub(super) fn watch_traffic(&mut self, client: u64, id: Option<String>) -> Value {
         let recorded = id
             .as_ref()
-            .map(|id| block_in_place(|| self.store.traffic(id, TRAFFIC_BACKLOG)))
-            .unwrap_or_default();
+            .map_or_default(|id| block_in_place(|| self.store.traffic(id, TRAFFIC_BACKLOG)));
         match id {
             Some(id) => self.watching.insert(client, id),
             None => self.watching.remove(&client),

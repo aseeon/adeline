@@ -501,7 +501,7 @@ fn a_lost_mouse_up_ends_the_selection(cx: &mut TestAppContext) {
         Modifiers::default(),
     );
     let dragged = selected(&mut ui);
-    assert!(!dragged.is_empty());
+    assert_ne!(dragged, "");
     ui.move_to(from + point(px(200.), px(200.)));
     assert_eq!(selected(&mut ui), dragged);
 }

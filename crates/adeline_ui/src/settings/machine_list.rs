@@ -7,8 +7,7 @@ impl SettingsWindow {
             .editing
             .as_deref()
             .and_then(machines::remote)
-            .map(|m| m.name)
-            .unwrap_or_default();
+            .map_or_default(|m| m.name);
         self.machine_name
             .update(cx, |input, cx| input.set_value(name, window, cx));
         clear_input(&self.machine_destination, window, cx);

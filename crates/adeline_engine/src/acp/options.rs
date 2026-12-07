@@ -33,8 +33,7 @@ impl Worker {
             step += 1;
             if self.probing && category == Category::Model && value.is_empty() {
                 value = adeline_core::conversation::option(&self.options, Category::Model)
-                    .map(SessionOption::current)
-                    .unwrap_or_default();
+                    .map_or_default(SessionOption::current);
             }
             if value.is_empty() {
                 continue;

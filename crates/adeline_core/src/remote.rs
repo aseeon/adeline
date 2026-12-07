@@ -271,9 +271,7 @@ fn drain(stderr: Option<tokio::process::ChildStderr>) -> Errors {
 
 async fn finish((text, reader): Errors) -> String {
     let _ = tokio::time::timeout(Duration::from_millis(500), reader).await;
-    text.lock()
-        .map(|text| text.trim().to_owned())
-        .unwrap_or_default()
+    text.lock().map_or_default(|text| text.trim().to_owned())
 }
 
 fn classify(stderr: &str) -> Failure {

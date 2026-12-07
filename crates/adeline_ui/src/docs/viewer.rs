@@ -31,8 +31,7 @@ impl Images {
     pub(crate) fn wanted(&self) -> Vec<ImageKey> {
         self.wanted
             .lock()
-            .map(|mut wanted| wanted.drain().collect())
-            .unwrap_or_default()
+            .map_or_default(|mut wanted| wanted.drain().collect())
     }
 
     pub(crate) fn put(&self, key: ImageKey, image: Option<Arc<Image>>) {

@@ -96,7 +96,7 @@ where
         write!(
             writer,
             "{} [{}] {} {}: ",
-            jiff::Zoned::now().strftime("%Y-%m-%d %H:%M:%S%.3f"),
+            jiff::ZonedDateTime::now().strftime("%Y-%m-%d %H:%M:%S%.3f"),
             std::process::id(),
             meta.level(),
             meta.name()

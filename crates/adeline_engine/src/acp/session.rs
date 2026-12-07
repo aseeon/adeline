@@ -396,8 +396,7 @@ impl Worker {
         let (name, version) = response
             .agent_info
             .as_ref()
-            .map(|info| (info.name.clone(), info.version.clone()))
-            .unwrap_or_default();
+            .map_or_default(|info| (info.name.clone(), info.version.clone()));
         self.features = Some(features.clone());
         self.set_setup(Setup::Initialized);
         self.emit(EventKind::Agent {

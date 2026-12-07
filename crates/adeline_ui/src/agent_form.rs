@@ -209,23 +209,21 @@ fn harness_items(cx: &App) -> SearchableVec<HarnessItem> {
 }
 
 fn choices(probed: &Probed, category: Category) -> Vec<ChoiceItem> {
-    conversation::option(&probed.options, category)
-        .map(|option| {
-            option
-                .choices()
-                .iter()
-                .map(|choice| ChoiceItem {
-                    value: choice.value.clone().into(),
-                    name: choice.name.clone().into(),
-                    detail: if category == Category::Model {
-                        choice.value.clone().into()
-                    } else {
-                        choice.description.clone().into()
-                    },
-                })
-                .collect()
-        })
-        .unwrap_or_default()
+    conversation::option(&probed.options, category).map_or_default(|option| {
+        option
+            .choices()
+            .iter()
+            .map(|choice| ChoiceItem {
+                value: choice.value.clone().into(),
+                name: choice.name.clone().into(),
+                detail: if category == Category::Model {
+                    choice.value.clone().into()
+                } else {
+                    choice.description.clone().into()
+                },
+            })
+            .collect()
+    })
 }
 
 impl AgentForm {
@@ -440,7 +438,7 @@ impl AgentForm {
         }
         if self.offered.is_some() {
             return if self.offers(category) {
-                picker.map(|value| value.to_string()).unwrap_or_default()
+                picker.map_or_default(|value| value.to_string())
             } else {
                 String::new()
             };

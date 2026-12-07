@@ -603,7 +603,7 @@ mod tests {
         let (choices, errors) = discover_in(&root).unwrap();
         assert_eq!(choices.len(), 1);
         assert_eq!(choices[0].name, "My theme");
-        assert!(errors.is_empty());
+        assert_eq!(errors, [] as [String; 0]);
         assert_eq!(
             read(&root.join("custom.yml")).unwrap().colors["attention"],
             0x123456
