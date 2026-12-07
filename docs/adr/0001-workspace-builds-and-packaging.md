@@ -29,5 +29,5 @@ Adeline is one Cargo workspace that builds one binary in two shapes: the desktop
 ## macOS package
 
 - macOS ships an app bundle, `target/dist/Adeline.app`. Finder runs a bare executable in Terminal.
-- `scripts/macos-app` takes the icon from the newest `target/dist/build/adeline-*/out` folder, because `build.rs` writes it there and older build folders hold old copies.
+- `scripts/macos-app` takes the icon from the newest `target/dist/build/adeline/*/out` folder, because `build.rs` writes it there and older build folders hold old copies. Cargo 1.100 moved build script output there from `adeline-*/out`.
 - The script signs the bundle ad hoc. Copying the binary into a bundle breaks its ad hoc signature, and Apple silicon runs only signed code. A Developer ID signature would also get past Gatekeeper.
