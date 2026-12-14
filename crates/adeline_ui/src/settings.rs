@@ -288,71 +288,92 @@ fn open_at(
     target: Option<AfterAgent>,
     cx: &mut Context<Adeline>,
 ) {
-    cx.defer(move |cx| {
-        if let Some((root, settings)) = windows_of::<SettingsWindow>(cx)
-            .into_iter()
-            .find(|(_, view)| view.read(cx).owner.window.window_id() == owner.window.window_id())
-        {
-            let _ = cx.update_window(root.into(), |_, window, cx| {
-                settings.update(cx, |settings, cx| {
-                    let dirty = settings.agent_dirty(cx);
-                    if let Some(machine) = machine.filter(|m| *m != settings.machine && !dirty) {
-                        settings.set_machine(machine, window, cx);
-                    }
-                    let shown = matches!(&target, Some(AfterAgent::Agent(id))
-                        if settings.agent_page.as_ref() == Some(id));
-                    if let Some(target) = target.filter(|_| !shown) {
-                        settings.leave(target, window, cx);
-                    }
-                });
-                window.activate_window();
-            });
-            return;
-        }
-        let bounds = Bounds::centered(None, size(px(960.), px(760.)), cx);
-        let owner_window = owner.window;
-        let result = cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(px(760.), px(500.))),
-                ..titlebar::main_window_options(cx)
-            },
-            move |window, cx| {
-                window.set_window_title("Settings · Adeline");
-                titlebar::size_hidden(window, bounds, cx);
-                let mode = match target {
-                    Some(AfterAgent::OpenMode(mode)) => Some(mode),
-                    _ => None,
-                };
-                let machine = machine.unwrap_or_else(|| machines::LOCAL.to_owned());
-                let view = cx.new(|cx| SettingsWindow::new(owner, machine, mode, window, cx));
-                match target {
-                    Some(AfterAgent::Agent(id)) => {
-                        view.update(cx, |view, cx| view.show_agent(id, window, cx));
-                    }
-                    Some(AfterAgent::Machines) => {
-                        view.update(cx, |view, cx| {
-                            view.after_agent(AfterAgent::Machines, window, cx);
-                        });
-                    }
-                    _ => {}
+    cx.defer(move |cx| show(owner, machine, target, cx));
+}
+
+type Waiting = Vec<Box<dyn FnOnce(&mut App)>>;
+
+#[derive(Default)]
+struct Opening(std::collections::HashMap<WindowId, Waiting>);
+impl Global for Opening {}
+
+fn show(owner: Owner, machine: Option<String>, target: Option<AfterAgent>, cx: &mut App) {
+    let owner_id = owner.window.window_id();
+    if let Some(waiting) = cx.default_global::<Opening>().0.get_mut(&owner_id) {
+        waiting.push(Box::new(move |cx| show(owner, machine, target, cx)));
+        return;
+    }
+    if let Some((root, settings)) = windows_of::<SettingsWindow>(cx)
+        .into_iter()
+        .find(|(_, view)| view.read(cx).owner.window.window_id() == owner_id)
+    {
+        let _ = cx.update_window(root.into(), |_, window, cx| {
+            settings.update(cx, |settings, cx| {
+                let dirty = settings.agent_dirty(cx);
+                if let Some(machine) = machine.filter(|m| *m != settings.machine && !dirty) {
+                    settings.set_machine(machine, window, cx);
                 }
-                cx.new(|cx| Root::new(view, window, cx).bg(transparent_black()))
-            },
-        );
-        cx.spawn(async move |cx| {
-            if let Err(error) = result.await {
-                cx.update(|cx| {
-                    notify_failure(
-                        owner_window,
-                        format!("Could not open settings: {error:#}"),
-                        cx,
-                    );
-                });
+                let shown = matches!(&target, Some(AfterAgent::Agent(id))
+                    if settings.agent_page.as_ref() == Some(id));
+                if let Some(target) = target.filter(|_| !shown) {
+                    settings.leave(target, window, cx);
+                }
+            });
+            window.activate_window();
+        });
+        return;
+    }
+    let bounds = Bounds::centered(None, size(px(960.), px(760.)), cx);
+    let owner_window = owner.window;
+    cx.default_global::<Opening>()
+        .0
+        .insert(owner_id, Vec::new());
+    let result = cx.open_window(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_min_size: Some(size(px(760.), px(500.))),
+            ..titlebar::main_window_options(cx)
+        },
+        move |window, cx| {
+            window.set_window_title("Settings · Adeline");
+            titlebar::size_hidden(window, bounds, cx);
+            let mode = match target {
+                Some(AfterAgent::OpenMode(mode)) => Some(mode),
+                _ => None,
+            };
+            let machine = machine.unwrap_or_else(|| machines::LOCAL.to_owned());
+            let view = cx.new(|cx| SettingsWindow::new(owner, machine, mode, window, cx));
+            match target {
+                Some(AfterAgent::Agent(id)) => {
+                    view.update(cx, |view, cx| view.show_agent(id, window, cx));
+                }
+                Some(AfterAgent::Machines) => {
+                    view.update(cx, |view, cx| {
+                        view.after_agent(AfterAgent::Machines, window, cx);
+                    });
+                }
+                _ => {}
             }
-        })
-        .detach();
-    });
+            cx.new(|cx| Root::new(view, window, cx).bg(transparent_black()))
+        },
+    );
+    cx.spawn(async move |cx| {
+        let result = result.await;
+        cx.update(|cx| {
+            if let Err(error) = result {
+                notify_failure(
+                    owner_window,
+                    format!("Could not open settings: {error:#}"),
+                    cx,
+                );
+            }
+            let waiting = cx.default_global::<Opening>().0.remove(&owner_id);
+            for show in waiting.into_iter().flatten() {
+                show(cx);
+            }
+        });
+    })
+    .detach();
 }
 pub(super) fn open_agent(
     owner: WindowHandle<Root>,

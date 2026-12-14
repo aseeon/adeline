@@ -33,6 +33,7 @@ The projects menu leaves focusing its search field to the Kit's `Popover` (`trac
 - The macOS menu bar code runs on every platform. Other platforms store the menus and never show them, so the app's own menus stay the same everywhere.
 - Menu items dispatch GPUI actions, which reach the focused element first. App-wide handlers in `menu_bar.rs` catch the ones no element handled, such as when focus is in another window.
 - `menu_bar::init` runs after `bind_keys`, because macOS shows each item's shortcut from the keymap.
+- GPUI opens a window in a task, so a Settings window doesn't exist yet right after the request. Requests for the same main window that arrive meanwhile wait in the `Opening` global and replay once it opens, so two quick Ctrl+, presses open one window.
 
 ## Themes and icons
 

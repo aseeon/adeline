@@ -1239,6 +1239,17 @@ pub fn open(demo_mode: bool, verbose: bool, control: bool) {
             },
             cx,
         );
+        #[cfg(feature = "control")]
+        if control && let Err(error) = control::serve(demo_mode, cx) {
+            tracing::event!(
+                name: "control.serve.failed",
+                tracing::Level::WARN,
+                error.message = format!("{error:#}"),
+                "{{error.message}}"
+            );
+        }
+        #[cfg(not(feature = "control"))]
+        let _ = control;
         cx.spawn(async move |cx| {
             let adeline = opening.await.expect("open Adeline window");
             cx.update(|cx| {
@@ -1246,17 +1257,6 @@ pub fn open(demo_mode: bool, verbose: bool, control: bool) {
                 let _ = window.update(cx, |_, window, cx| {
                     titlebar::size_hidden(window, bounds, cx);
                 });
-                #[cfg(feature = "control")]
-                if control && let Err(error) = control::serve(demo_mode, cx) {
-                    tracing::event!(
-                        name: "control.serve.failed",
-                        tracing::Level::WARN,
-                        error.message = format!("{error:#}"),
-                        "{{error.message}}"
-                    );
-                }
-                #[cfg(not(feature = "control"))]
-                let _ = control;
             });
         })
         .detach();

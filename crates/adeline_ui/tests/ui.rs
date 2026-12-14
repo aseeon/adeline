@@ -705,6 +705,22 @@ fn delete_agent(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn settings_opens_once_when_asked_twice_quickly(cx: &mut TestAppContext) {
+    let mut ui = Ui::demo(cx, false);
+    let before = ui.cx.windows();
+    for _ in 0..2 {
+        ui.with(|window, cx| adeline_ui::control::press(window, cx, "ctrl-,"))
+            .unwrap_or_else(|error| panic!("{error:#}"));
+    }
+    ui.settle();
+    let opened = ui.cx.windows().len() - before.len();
+    assert_eq!(
+        opened, 1,
+        "two quick Ctrl+, opened {opened} Settings windows"
+    );
+}
+
+#[gpui_kit::test]
 fn the_ligatures_switch_writes_the_setting(cx: &mut TestAppContext) {
     let mut ui = Ui::demo(cx, false);
     let before = ui.cx.windows();
