@@ -1229,7 +1229,7 @@ pub fn open(demo_mode: bool, verbose: bool, control: bool) {
         if control && std::env::args().any(|arg| arg == "--hidden") {
             cx.set_global(titlebar::Hidden);
         }
-        let adeline = start(
+        let opening = start(
             demo_mode,
             verbose,
             WindowOptions {
@@ -1239,21 +1239,27 @@ pub fn open(demo_mode: bool, verbose: bool, control: bool) {
             },
             cx,
         );
-        let window = adeline.read(cx).main_window;
-        let _ = window.update(cx, |_, window, cx| {
-            titlebar::size_hidden(window, bounds, cx);
-        });
-        #[cfg(feature = "control")]
-        if control && let Err(error) = control::serve(demo_mode, cx) {
-            tracing::event!(
-                name: "control.serve.failed",
-                tracing::Level::WARN,
-                error.message = format!("{error:#}"),
-                "{{error.message}}"
-            );
-        }
-        #[cfg(not(feature = "control"))]
-        let _ = control;
+        cx.spawn(async move |cx| {
+            let adeline = opening.await.expect("open Adeline window");
+            cx.update(|cx| {
+                let window = adeline.read(cx).main_window;
+                let _ = window.update(cx, |_, window, cx| {
+                    titlebar::size_hidden(window, bounds, cx);
+                });
+                #[cfg(feature = "control")]
+                if control && let Err(error) = control::serve(demo_mode, cx) {
+                    tracing::event!(
+                        name: "control.serve.failed",
+                        tracing::Level::WARN,
+                        error.message = format!("{error:#}"),
+                        "{{error.message}}"
+                    );
+                }
+                #[cfg(not(feature = "control"))]
+                let _ = control;
+            });
+        })
+        .detach();
         cx.activate(true);
     });
 }
@@ -1263,7 +1269,7 @@ pub fn start(
     verbose: bool,
     options: WindowOptions,
     cx: &mut App,
-) -> Entity<Adeline> {
+) -> Task<Result<Entity<Adeline>>> {
     machines::init(demo_mode);
     init(cx);
     fonts::init(cx);
@@ -1301,10 +1307,11 @@ pub fn start(
             }
         });
     });
-    let mut adeline = None;
-    cx.open_window(options, |window, cx| {
+    let adeline = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let built = std::rc::Rc::clone(&adeline);
+    let window = cx.open_window(options, move |window, cx| {
         let view = cx.new(|cx| Adeline::new(demo_mode, verbose, snapshot, window, cx));
-        adeline = Some(view.clone());
+        *built.borrow_mut() = Some(view.clone());
         client::set_owner(view.downgrade(), cx);
         let handle = window
             .window_handle()
@@ -1325,9 +1332,11 @@ pub fn start(
         .detach();
         view.update(cx, |app, cx| window.focus(&app.focus, cx));
         cx.new(|cx| Root::new(view, window, cx).bg(transparent_black()))
+    });
+    cx.spawn(async move |_| {
+        window.await?;
+        Ok(adeline.take().expect("Adeline view"))
     })
-    .expect("open Adeline window");
-    adeline.expect("Adeline view")
 }
 
 fn last_code_block(text: &str) -> Option<String> {

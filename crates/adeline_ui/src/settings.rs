@@ -317,7 +317,7 @@ fn open_at(
                 window_min_size: Some(size(px(760.), px(500.))),
                 ..titlebar::main_window_options(cx)
             },
-            |window, cx| {
+            move |window, cx| {
                 window.set_window_title("Settings · Adeline");
                 titlebar::size_hidden(window, bounds, cx);
                 let mode = match target {
@@ -340,13 +340,18 @@ fn open_at(
                 cx.new(|cx| Root::new(view, window, cx).bg(transparent_black()))
             },
         );
-        if let Err(error) = result {
-            notify_failure(
-                owner_window,
-                format!("Could not open settings: {error:#}"),
-                cx,
-            );
-        }
+        cx.spawn(async move |cx| {
+            if let Err(error) = result.await {
+                cx.update(|cx| {
+                    notify_failure(
+                        owner_window,
+                        format!("Could not open settings: {error:#}"),
+                        cx,
+                    );
+                });
+            }
+        })
+        .detach();
     });
 }
 pub(super) fn open_agent(
@@ -372,19 +377,24 @@ pub(super) fn open_agent(
                 }),
                 ..Default::default()
             },
-            |window, cx| {
+            move |window, cx| {
                 titlebar::size_hidden(window, bounds, cx);
                 let view = cx.new(|cx| AgentWindow::new(owner, machine, window, cx));
                 cx.new(|cx| Root::new(view, window, cx))
             },
         );
-        if let Err(error) = result {
-            notify_failure(
-                owner_window,
-                format!("Could not open agent editor: {error:#}"),
-                cx,
-            );
-        }
+        cx.spawn(async move |cx| {
+            if let Err(error) = result.await {
+                cx.update(|cx| {
+                    notify_failure(
+                        owner_window,
+                        format!("Could not open agent editor: {error:#}"),
+                        cx,
+                    );
+                });
+            }
+        })
+        .detach();
     });
 }
 

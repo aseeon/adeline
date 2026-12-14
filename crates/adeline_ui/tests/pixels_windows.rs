@@ -31,9 +31,10 @@ fn main() {
             focus: false,
             ..support::options(1440., 940.)
         };
-        adeline_ui::start(true, false, options, cx);
-        let window = cx.windows()[0];
+        let opening = adeline_ui::start(true, false, options, cx);
         cx.spawn(async move |cx| {
+            opening.await.expect("open Adeline window");
+            let window = cx.update(|cx| cx.windows()[0]);
             cx.update_window(window, |_, window, _| {
                 window.resize(size(px(1440.), px(940.)));
             })

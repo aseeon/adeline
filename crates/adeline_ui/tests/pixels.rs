@@ -35,10 +35,12 @@ impl Headless {
             Arc::new(adeline_ui::Assets),
             current_headless_renderer,
         );
-        let window = cx.update(|cx| {
-            adeline_ui::start(true, false, support::options(1440., 940.), cx);
-            cx.windows()[0]
-        });
+        let opening =
+            cx.update(|cx| adeline_ui::start(true, false, support::options(1440., 940.), cx));
+        cx.foreground_executor()
+            .block_test(opening)
+            .expect("open Adeline window");
+        let window = cx.update(|cx| cx.windows()[0]);
         let mut headless = Self { cx, window, test };
         headless.settle();
         Some(headless)

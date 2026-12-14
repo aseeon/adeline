@@ -93,7 +93,11 @@ impl<'a> Ui<'a> {
             cx.executor().allow_parking();
         }
         let before = cx.windows();
-        let adeline = cx.update(|cx| adeline_ui::start(demo, verbose, options(width, height), cx));
+        let opening = cx.update(|cx| adeline_ui::start(demo, verbose, options(width, height), cx));
+        let adeline = cx
+            .foreground_executor()
+            .block_test(opening)
+            .expect("open Adeline window");
         let window = *cx
             .windows()
             .iter()

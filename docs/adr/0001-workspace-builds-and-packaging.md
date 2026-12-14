@@ -13,6 +13,7 @@ Adeline is one Cargo workspace that builds one binary in two shapes: the desktop
 
 - `control` (in `crates/adeline` and `crates/adeline_ui`) is for local release builds only. The dist package never has it, since it lets another process drive the UI.
 - `test-support` in `crates/adeline` turns on `control` and `gpui-kit` for `tests/ui.rs`. A dev-dependency on the UI crate would build GPUI into the headless tests too.
+- GPUI Kit runs on official GPUI, its default backend. Its GPUI Fast backend 0.1.23 paints no hover styles in a real Windows window, though it does in a headless one. GPUI Kit 1.0 dropped the `gpui-pre` snapshots.
 - `gpui-kit` is an optional dependency of `crates/adeline` on purpose, since only `tests/ui.rs` uses it. `cargo-shear` is told to ignore it.
 
 ## Profiles and linking
