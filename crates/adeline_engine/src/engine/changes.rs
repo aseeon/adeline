@@ -236,16 +236,47 @@ fn binary() -> ChangeFile {
     }
 }
 
+fn file_patch(root: &Path, path: &str, base: &str, regular: bool) -> Result<Vec<u8>, String> {
+    let mut args = diff_args(base, &["--unified=1000000", "--"]);
+    args.push(path);
+    let patch = if regular {
+        let patch = run(root, &args)?;
+        let added = patch
+            .split(|&b| b == b'\n')
+            .nth(1)
+            .is_some_and(|line| line.starts_with(b"new file mode "));
+        if !added || base != "HEAD" {
+            return Ok(patch);
+        }
+        patch
+    } else {
+        Vec::new()
+    };
+
+    let change = statuses(root, base)?.into_iter().find(|c| c.path == path);
+    let Some(change) = change else {
+        return Ok(patch);
+    };
+    if let Some(old) = &change.old_path {
+        args.push(old);
+    } else if regular {
+        return Ok(patch);
+    }
+    run(root, &args)
+}
+
 pub(super) fn read(root: &Path, path: &str) -> Result<ChangeFile, String> {
     let full = adeline_docs::resolve(root, path)?;
-    let base = base(root)?.filter(|base| !base.is_empty());
-    let change = match &base {
-        Some(base) => statuses(root, base)?
-            .into_iter()
-            .find(|change| change.path == path),
-        None => None,
+    let regular = full.is_file();
+    let patch = match file_patch(root, path, "HEAD", regular) {
+        Ok(patch) => Some(patch),
+        Err(error) => match base(root)?.as_deref() {
+            None | Some("") => None,
+            Some("HEAD") => return Err(error),
+            Some(empty) => Some(file_patch(root, path, empty, regular)?),
+        },
     };
-    let (Some(base), Some(change)) = (&base, &change) else {
+    let Some(patch) = patch.as_deref().filter(|patch| !patch.is_empty()) else {
         let Some(bytes) = read_capped(&full).map_err(|e| super::docs::io_error(path, &e))? else {
             return Ok(too_large());
         };
@@ -260,7 +291,7 @@ pub(super) fn read(root: &Path, path: &str) -> Result<ChangeFile, String> {
             "--",
             path,
         ];
-        if base.is_some() && !run(root, &others)?.is_empty() {
+        if patch.is_some() && !run(root, &others)?.is_empty() {
             return Ok(ChangeFile {
                 patch: Some(added_patch(path, &String::from_utf8_lossy(&bytes))),
                 ..ChangeFile::default()
@@ -272,14 +303,10 @@ pub(super) fn read(root: &Path, path: &str) -> Result<ChangeFile, String> {
             ..ChangeFile::default()
         });
     };
-    let mut args = diff_args(base, &["--unified=1000000", "--"]);
-    args.extend(change.old_path.as_deref());
-    args.push(path);
-    let patch = run(root, &args)?;
     if patch.len() > LIMIT {
         return Ok(too_large());
     }
-    let patch = String::from_utf8_lossy(&patch).into_owned();
+    let patch = String::from_utf8_lossy(patch).into_owned();
     if !patch.contains("\n@@ ")
         && (patch.contains("\nBinary files ") || patch.contains("\nGIT binary patch"))
     {
@@ -488,6 +515,9 @@ mod tests {
         assert!(added.contains("+1\n+2\n"), "{added}");
         let deleted = read(&root, "gone.txt").unwrap().patch.unwrap();
         assert!(deleted.contains("-x"), "{deleted}");
+        let renamed = read(&root, "renamed.txt").unwrap().patch.unwrap();
+        assert!(renamed.contains("rename from old.txt"), "{renamed}");
+        assert!(renamed.contains("rename to renamed.txt"), "{renamed}");
         sh(&root, &["commit", "-qam", "second"]);
         let file = read(&root, "staged.txt").unwrap();
         assert_eq!(file.text.as_deref(), Some("a\nB\n"));
@@ -502,12 +532,21 @@ mod tests {
         let found = changes(&root).unwrap();
         assert_eq!(status(&found, "a.txt"), (ChangeStatus::Added, 1, 0));
         assert_eq!(status(&found, "b.txt"), (ChangeStatus::Untracked, 1, 0));
+        for path in ["a.txt", "b.txt"] {
+            let patch = read(&root, path).unwrap().patch.unwrap();
+            assert!(patch.contains("new file mode"), "{patch}");
+        }
     }
 
     #[test]
     fn a_folder_outside_git_says_so_and_binary_files_have_no_patch() {
         let plain = TempDir::new("adeline-changes-plain");
         assert_eq!(changes(&plain).unwrap().repo, Repo::NotGit);
+        std::fs::write(plain.join("plain.txt"), "plain").unwrap();
+        assert_eq!(
+            read(&plain, "plain.txt").unwrap().text.as_deref(),
+            Some("plain")
+        );
         let gone = changes(&plain.join("gone")).unwrap_err();
         assert!(gone.contains("no longer exists"), "{gone}");
         let root = repo("adeline-changes-binary");

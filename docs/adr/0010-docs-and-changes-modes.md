@@ -29,6 +29,8 @@ Cards are a chat reply's links to what a mode shows, such as written docs (`card
 ## Changes
 
 - The engine runs `git` on a blocking thread, so a slow repository never holds up the engine's task.
+- Opening a file asks Git for its patch against `HEAD` first. Starting Git four times per file used to cost about 350 ms on Windows. The engine checks for an empty repository only if that command fails.
+- A diff limited to one path shows a rename as an addition. For additions the engine checks the full list and asks for both paths if Git found a rename. It also checks that list for missing files and directories, since a directory path would include every change below it.
 - While Changes is on, the open project's changes are watched in every mode, so the Activity panel can sum them.
 
 ## Switching modes
