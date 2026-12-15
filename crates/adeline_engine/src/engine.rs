@@ -123,7 +123,14 @@ enum Input {
     Changes {
         project_id: String,
         generation: u64,
-        found: Result<(protocol::Changes, Vec<String>), String>,
+        job: u64,
+        found: Result<(protocol::Changes, Option<String>, Vec<String>), String>,
+    },
+    Listed {
+        project_id: String,
+        job: u64,
+        changes: protocol::Changes,
+        head: Option<String>,
     },
     ProjectsLoaded {
         store: ProjectStore,
@@ -208,6 +215,8 @@ struct Engine {
     changes_watching: HashMap<u64, String>,
     changes_generation: HashMap<String, u64>,
     changes_files: HashMap<String, Vec<String>>,
+    changes_listings: HashMap<String, changes::Listing>,
+    changes_jobs: u64,
     status: Status,
     exit: bool,
     identity: String,
@@ -433,6 +442,8 @@ impl Engine {
             docs_due: None,
             changes_watching: HashMap::new(),
             changes_generation: HashMap::new(),
+            changes_listings: HashMap::new(),
+            changes_jobs: 0,
             changes_files: HashMap::new(),
             status: Status::default(),
             exit: false,
@@ -675,8 +686,15 @@ impl Engine {
             Input::Changes {
                 project_id,
                 generation,
+                job,
                 found,
-            } => self.changes_found(project_id, generation, found),
+            } => self.changes_found(project_id, generation, job, found),
+            Input::Listed {
+                project_id,
+                job,
+                changes,
+                head,
+            } => self.changes_listed(&project_id, job, &changes, head),
             Input::ProjectsLoaded { store, started } => self.reconcile(store, started),
             Input::Harnesses(catalog) => {
                 self.harnesses = catalog;

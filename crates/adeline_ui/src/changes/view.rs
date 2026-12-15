@@ -536,9 +536,9 @@ impl Adeline {
                 },
                 cx,
             ),
-            Body::Lines { .. } => self.changes_diff(path, window, cx),
+            Body::Lines(_) => self.changes_diff(path, window, cx),
         };
-        let docked = editing.filter(|_| !matches!(body, Body::Lines { .. }));
+        let docked = editing.filter(|_| !matches!(body, Body::Lines(_)));
         col()
             .id("changes-file")
             .role(Role::Main)

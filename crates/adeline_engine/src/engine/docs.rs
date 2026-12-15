@@ -319,6 +319,7 @@ impl Engine {
     }
 
     pub(super) fn doc_events(&mut self, paths: Vec<PathBuf>) {
+        self.changes_events(&paths);
         self.doc_events.extend(paths);
         self.docs_due = Some(Instant::now() + super::WATCH_SETTLE);
     }

@@ -349,6 +349,11 @@ pub fn set_owner(owner: WeakEntity<Adeline>, cx: &mut App) {
     cx.global_mut::<Connections>().owner = Some(owner);
 }
 
+#[cfg(feature = "control")]
+pub(crate) fn owner(cx: &App) -> Option<gpui_kit::Entity<Adeline>> {
+    cx.global::<Connections>().owner.as_ref()?.upgrade()
+}
+
 pub fn get<'a>(machine: &str, cx: &'a App) -> Option<&'a Connection> {
     cx.global::<Connections>()
         .list

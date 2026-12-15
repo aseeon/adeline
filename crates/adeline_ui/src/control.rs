@@ -35,6 +35,24 @@ enum Request {
         path: PathBuf,
         element: Option<String>,
     },
+    Open {
+        steps: Vec<OpenStep>,
+        timeout_ms: u64,
+    },
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct OpenStep {
+    #[serde(default)]
+    keys: String,
+    #[serde(default)]
+    select: bool,
+    path: String,
+    line: String,
+    #[serde(default)]
+    after_ms: u64,
+    #[serde(default)]
+    forget: bool,
 }
 
 pub fn visible(window: &Window, label: &str) -> Vec<ElementSnapshot> {
@@ -257,6 +275,123 @@ async fn next_frame(window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<()> {
     Ok(())
 }
 
+/// A hidden window gets no frames from the platform. GPUI draws a dirty window
+/// before it handles a key event, so an empty modifier change draws it exactly
+/// when a visible window would draw on its next frame.
+fn draw_if_dirty(_: AnyView, window: &mut Window, cx: &mut App) {
+    window.dispatch_event(
+        PlatformInput::ModifiersChanged(ModifiersChangedEvent {
+            modifiers: Modifiers::default(),
+            capslock: Capslock::default(),
+        }),
+        cx,
+    );
+}
+
+fn frame_shows(
+    window: &Window,
+    adeline: &Entity<crate::Adeline>,
+    step: &OpenStep,
+    cx: &App,
+) -> bool {
+    let lines = snapshots(window).into_iter().any(|element| {
+        element.visible()
+            && element
+                .label()
+                .is_some_and(|label| label.starts_with("Select ") && label.contains(" line "))
+    });
+    lines
+        && !visible(window, &format!("{}, diff", step.path)).is_empty()
+        && adeline.read(cx).changes_shows(&step.path, &step.line, cx)
+}
+
+async fn open_step(
+    window: AnyWindowHandle,
+    step: &OpenStep,
+    timeout: Duration,
+    cx: &mut AsyncApp,
+    opens: &mut Vec<Value>,
+) -> Result<Instant> {
+    let adeline = cx
+        .update(|cx| client::owner(cx))
+        .context("Adeline has no view")?;
+    let (notify, notified) = async_channel::unbounded();
+    let tick = notify.clone();
+    let (hit, _watching) = cx.update(|cx| {
+        if step.forget {
+            adeline.update(cx, |app, _| app.changes_forget(&step.path));
+        }
+        let app = adeline.read(cx);
+        let hit = app.changes_prepared(&step.path);
+        let ping = notify.clone();
+        let diff = app.changes_diff_state();
+        let watching = [
+            cx.observe(&adeline, move |_, _| {
+                let _ = ping.try_send(());
+            }),
+            cx.observe(&diff, move |_, _| {
+                let _ = notify.try_send(());
+            }),
+        ];
+        (hit, watching)
+    });
+    cx.update_window(window, draw_if_dirty)?;
+    let start = Instant::now();
+    let mut drawing = Duration::ZERO;
+    cx.update_window(window, |_, window, cx| -> Result<()> {
+        if step.select {
+            let act = crate::changes::Act::Open(step.path.clone());
+            adeline.update(cx, |app, cx| {
+                app.act(crate::Action::Changes(act), window, cx);
+            });
+            Ok(())
+        } else {
+            press(window, cx, &step.keys)
+        }
+    })??;
+    let input = start.elapsed();
+    loop {
+        let drawn = Instant::now();
+        let shown = cx.update_window(window, |view, window, cx| {
+            draw_if_dirty(view, window, cx);
+            frame_shows(window, &adeline, step, cx)
+        })?;
+        drawing += drawn.elapsed();
+        if shown {
+            break;
+        }
+        if start.elapsed() > timeout {
+            bail!(
+                "{} did not show {:?} within {} ms",
+                step.path,
+                step.line,
+                timeout.as_millis()
+            );
+        }
+        let (tick, executor) = (tick.clone(), cx.background_executor().clone());
+        cx.background_executor()
+            .spawn(async move {
+                executor.timer(Duration::from_millis(1)).await;
+                let _ = tick.try_send(());
+            })
+            .detach();
+        let _ = notified.recv().await;
+        while notified.try_recv().is_ok() {}
+    }
+    let elapsed = start.elapsed();
+    let after = cx.update(|cx| adeline.read(cx).changes.reads);
+    opens.push(json!({
+        "path": step.path,
+        "ms": elapsed.as_secs_f64() * 1000.,
+        "input_ms": input.as_secs_f64() * 1000.,
+        "draw_ms": drawing.as_secs_f64() * 1000.,
+        "hit": hit,
+        "reads": after.0,
+        "bytes": after.1,
+    }));
+    Ok(start)
+}
+
 async fn handle(request: Request, demo: bool, cx: &mut AsyncApp) -> Result<Value> {
     let window = cx
         .update(|cx| {
@@ -315,6 +450,19 @@ async fn handle(request: Request, demo: bool, cx: &mut AsyncApp) -> Result<Value
                 next_frame(window, cx).await?;
             }
         }
+        Request::Open { steps, timeout_ms } => {
+            let timeout = Duration::from_millis(timeout_ms);
+            let mut opens = Vec::new();
+            let mut last = Instant::now();
+            for step in steps {
+                let due = last + Duration::from_millis(step.after_ms);
+                if let Some(wait) = due.checked_duration_since(Instant::now()) {
+                    cx.background_executor().timer(wait).await;
+                }
+                last = open_step(window, &step, timeout, cx, &mut opens).await?;
+            }
+            Ok(json!({ "opens": opens }))
+        }
         Request::Shot { path, element } => {
             let image =
                 cx.update_window(window, |_, window, _| capture(window, element.as_deref()))??;
@@ -340,7 +488,7 @@ pub fn cli(args: &[String]) -> i32 {
     }
 }
 
-const USAGE: &str = "Usage: adeline ui [--pid <n>] list | tree | press <keys> | type <text> | click <label> | wait <label> [--gone] [--timeout <ms>] | shot [file.png] [--element <label>]";
+const USAGE: &str = "Usage: adeline ui [--pid <n>] list | tree | press <keys> | type <text> | click <label> | wait <label> [--gone] [--timeout <ms>] | shot [file.png] [--element <label>] | open <steps as JSON> [--timeout <ms>]";
 
 fn take_flag(args: &mut Vec<String>, flag: &str) -> bool {
     let before = args.len();
@@ -381,6 +529,17 @@ fn request(command: &str, mut args: Vec<String>) -> Result<Request> {
             Request::Wait {
                 label: args.join(" "),
                 gone,
+                timeout_ms,
+            }
+        }
+        "open" => {
+            let timeout_ms = take_option(&mut args, "--timeout")?
+                .map(|ms| ms.parse().context("--timeout takes milliseconds"))
+                .transpose()?
+                .unwrap_or(10_000);
+            Request::Open {
+                steps: serde_json::from_str(&args.join(" "))
+                    .context("open takes a JSON list of steps")?,
                 timeout_ms,
             }
         }

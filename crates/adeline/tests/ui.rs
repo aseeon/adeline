@@ -1078,3 +1078,48 @@ fn browse_remote_folders(cx: &mut TestAppContext) {
         "opening the same folder again made another project"
     );
 }
+
+fn git(work: &Path, args: &[&str]) {
+    let output = std::process::Command::new("git")
+        .args(args)
+        .current_dir(work)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "git {args:?}: {output:?}");
+}
+
+#[gpui_kit::test]
+fn changes_show_edits_made_on_disk_to_the_open_file_and_a_prepared_one(cx: &mut TestAppContext) {
+    let live = Live::new("changes-follow-edits");
+    let work = live.path().join("work");
+    for args in [
+        &["init", "-q"][..],
+        &["config", "user.email", "test@example.com"],
+        &["config", "user.name", "Test"],
+        &["config", "core.autocrlf", "false"],
+    ] {
+        git(&work, args);
+    }
+    std::fs::write(work.join("a.txt"), "one\n").unwrap();
+    std::fs::write(work.join("b.txt"), "one\n").unwrap();
+    git(&work, &["add", "."]);
+    git(&work, &["commit", "-qm", "first"]);
+    std::fs::write(work.join("a.txt"), "one\ntwo\n").unwrap();
+    std::fs::write(work.join("b.txt"), "one\nbee\n").unwrap();
+    let mut ui = open(cx);
+    let shows =
+        |ui: &mut Ui, path: &str, line: &str| ui.read(|app, cx| app.changes_shows(path, line, cx));
+    ui.press("ctrl-3");
+    ui.wait_named("b.txt, modified, +1 −0", WAIT);
+    ui.press("f8");
+    ui.wait("a.txt", WAIT, |ui| shows(ui, "a.txt", "two"));
+
+    std::fs::write(work.join("a.txt"), "one\nthree\n").unwrap();
+    ui.wait("a.txt after its edit", WAIT, |ui| {
+        shows(ui, "a.txt", "three")
+    });
+    std::fs::write(work.join("b.txt"), "one\nbee\ncee\n").unwrap();
+    ui.wait_named("b.txt, modified, +2 −0", WAIT);
+    ui.press("f8");
+    ui.wait("b.txt after its edit", WAIT, |ui| shows(ui, "b.txt", "cee"));
+}

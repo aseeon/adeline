@@ -1017,6 +1017,14 @@ fn watched_changes_follow_an_edit_and_clear_on_a_commit_made_elsewhere() {
         delta["delta"] == "changes" && delta["changes"]["changes"][0]["path"] == "a.txt"
     });
     assert_eq!(same_counts["changes"], changed["changes"]);
+    let file = client
+        .call(Command::ReadChange {
+            project_id: project(),
+            path: "a.txt".into(),
+        })
+        .unwrap();
+    let patch = file["patch"].as_str().unwrap_or_default();
+    assert!(patch.contains("+three") && !patch.contains("two"), "{file}");
 
     git(&work, &["commit", "-qam", "second"]);
     client.wait_delta(|delta| {

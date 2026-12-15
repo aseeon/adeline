@@ -1,25 +1,39 @@
 //! Changes for clients: a project's uncommitted changes against `HEAD`, read
 //! with the `git` command line on the engine's machine, a file's patch or
-//! text, and fresh changes for the clients watching a project.
+//! text, and fresh changes for the clients watching a project. For a watched
+//! project the engine keeps the latest listing and the paths that changed
+//! since, so `fast` can read a file that listing still describes.
 
 use super::{Engine, Input};
 use adeline_core::protocol::{Change, ChangeFile, ChangeStatus, Changes, Command, Delta, Repo};
 use serde_json::Value;
 use std::{
+    cell::Cell,
+    collections::HashSet,
     fmt::Write as _,
     io,
     path::{Path, PathBuf},
     process::{Output, Stdio},
+    time::Instant,
 };
+
+mod fast;
+
+pub(super) use fast::Known;
 
 const LIMIT: usize = 2 * 1024 * 1024;
 const BINARY_PROBE: usize = 8000;
+
+thread_local! {
+    static GIT_RUNS: Cell<u32> = const { Cell::new(0) };
+}
 
 #[expect(
     clippy::disallowed_methods,
     reason = "runs on a blocking engine thread, never the UI thread"
 )]
 fn git(root: &Path, args: &[&str]) -> io::Result<Output> {
+    GIT_RUNS.with(|runs| runs.set(runs.get() + 1));
     let mut command = std::process::Command::new("git");
     command
         .args(["-c", "core.quotepath=false", "--literal-pathspecs"])
@@ -44,21 +58,34 @@ fn run(root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     }
 }
 
-fn base(root: &Path) -> Result<Option<String>, String> {
+enum Base {
+    NoGit,
+    NotGit,
+    Head(String),
+    Empty(String),
+}
+
+fn base(root: &Path) -> Result<Base, String> {
     if !root.is_dir() {
         return Err(format!("The folder {} no longer exists.", root.display()));
     }
     match git(root, &["rev-parse", "--is-inside-work-tree"]) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Base::NoGit),
         Err(error) => return Err(format!("git: {error}")),
-        Ok(output) if !output.status.success() => return Ok(Some(String::new())),
+        Ok(output) if !output.status.success() => return Ok(Base::NotGit),
         Ok(_) => {}
     }
-    if git(root, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_ok_and(|o| o.status.success()) {
-        return Ok(Some("HEAD".into()));
+    if let Ok(output) = git(root, &["rev-parse", "--verify", "--quiet", "HEAD"])
+        && output.status.success()
+    {
+        return Ok(Base::Head(
+            String::from_utf8_lossy(&output.stdout).trim().to_owned(),
+        ));
     }
     let empty = run(root, &["hash-object", "-t", "tree", "--stdin"])?;
-    Ok(Some(String::from_utf8_lossy(&empty).trim().to_owned()))
+    Ok(Base::Empty(
+        String::from_utf8_lossy(&empty).trim().to_owned(),
+    ))
 }
 
 fn fields(bytes: &[u8]) -> Vec<String> {
@@ -175,29 +202,31 @@ fn untracked(root: &Path) -> Result<Vec<Change>, String> {
         .collect())
 }
 
-pub(super) fn changes(root: &Path) -> Result<Changes, String> {
-    let base = match base(root)? {
-        None => {
-            return Ok(Changes {
-                repo: Repo::NoGit,
-                changes: Vec::new(),
-            });
-        }
-        Some(base) if base.is_empty() => {
-            return Ok(Changes {
-                repo: Repo::NotGit,
-                changes: Vec::new(),
-            });
-        }
-        Some(base) => base,
+/// The changes and the commit they are against, `None` before the first one.
+pub(super) fn listing(root: &Path) -> Result<(Changes, Option<String>), String> {
+    let none = |repo| Changes {
+        repo,
+        changes: Vec::new(),
     };
-    let mut changes = tracked(root, &base)?;
+    let (rev, head) = match base(root)? {
+        Base::NoGit => return Ok((none(Repo::NoGit), None)),
+        Base::NotGit => return Ok((none(Repo::NotGit), None)),
+        Base::Head(rev) => (rev.clone(), Some(rev)),
+        Base::Empty(rev) => (rev, None),
+    };
+    let mut changes = tracked(root, &rev)?;
     changes.extend(untracked(root)?);
     changes.sort_by(|a, b| a.path.cmp(&b.path));
-    Ok(Changes {
+    let changes = Changes {
         repo: Repo::Git,
         changes,
-    })
+    };
+    Ok((changes, head))
+}
+
+#[cfg(test)]
+fn changes(root: &Path) -> Result<Changes, String> {
+    listing(root).map(|(changes, _)| changes)
 }
 
 fn added_patch(path: &str, text: &str) -> String {
@@ -236,7 +265,13 @@ fn binary() -> ChangeFile {
     }
 }
 
-fn file_patch(root: &Path, path: &str, base: &str, regular: bool) -> Result<Vec<u8>, String> {
+fn file_patch(
+    root: &Path,
+    path: &str,
+    base: &str,
+    head: bool,
+    regular: bool,
+) -> Result<Vec<u8>, String> {
     let mut args = diff_args(base, &["--unified=1000000", "--"]);
     args.push(path);
     let patch = if regular {
@@ -245,7 +280,7 @@ fn file_patch(root: &Path, path: &str, base: &str, regular: bool) -> Result<Vec<
             .split(|&b| b == b'\n')
             .nth(1)
             .is_some_and(|line| line.starts_with(b"new file mode "));
-        if !added || base != "HEAD" {
+        if !added || !head {
             return Ok(patch);
         }
         patch
@@ -268,12 +303,12 @@ fn file_patch(root: &Path, path: &str, base: &str, regular: bool) -> Result<Vec<
 pub(super) fn read(root: &Path, path: &str) -> Result<ChangeFile, String> {
     let full = adeline_docs::resolve(root, path)?;
     let regular = full.is_file();
-    let patch = match file_patch(root, path, "HEAD", regular) {
+    let patch = match file_patch(root, path, "HEAD", true, regular) {
         Ok(patch) => Some(patch),
-        Err(error) => match base(root)?.as_deref() {
-            None | Some("") => None,
-            Some("HEAD") => return Err(error),
-            Some(empty) => Some(file_patch(root, path, empty, regular)?),
+        Err(error) => match base(root)? {
+            Base::NoGit | Base::NotGit => None,
+            Base::Head(_) => return Err(error),
+            Base::Empty(empty) => Some(file_patch(root, path, &empty, false, regular)?),
         },
     };
     let Some(patch) = patch.as_deref().filter(|patch| !patch.is_empty()) else {
@@ -318,6 +353,54 @@ pub(super) fn read(root: &Path, path: &str) -> Result<ChangeFile, String> {
     })
 }
 
+/// The latest listing of a watched project, and the paths with events since
+/// the job that made it started: `dirty` since the last job started, `flight`
+/// while a job runs. An empty path stands for every file.
+#[derive(Debug, Default)]
+pub(super) struct Listing {
+    found: Option<(Vec<Change>, Option<String>)>,
+    dirty: HashSet<String>,
+    flight: HashSet<String>,
+    job: u64,
+}
+
+impl Listing {
+    fn start(&mut self, job: u64) -> u64 {
+        self.flight.extend(self.dirty.drain());
+        self.job = job;
+        job
+    }
+
+    fn found(&mut self, job: u64, changes: &Changes, head: Option<String>) {
+        if job == self.job {
+            self.found = Some((changes.changes.clone(), head));
+            self.flight.clear();
+        }
+    }
+
+    fn known(&self, path: &str) -> Option<Known> {
+        let (changes, head) = self.found.as_ref()?;
+        let uncertain = |path: &str| self.dirty.contains(path) || self.flight.contains(path);
+        let change = changes.iter().find(|change| change.path == path).cloned();
+        let old = change
+            .as_ref()
+            .and_then(|change| change.old_path.as_deref());
+        if uncertain("") || uncertain(path) || old.is_some_and(uncertain) {
+            return None;
+        }
+        Some(Known {
+            head: head.clone(),
+            change,
+        })
+    }
+}
+
+fn read_known(root: &Path, path: &str, known: Option<&Known>) -> Result<ChangeFile, String> {
+    known
+        .and_then(|known| fast::read(root, path, known))
+        .map_or_else(|| read(root, path), Ok)
+}
+
 impl Engine {
     fn reply_later(
         &self,
@@ -343,6 +426,8 @@ impl Engine {
         command: Command,
     ) -> Option<Result<Value, String>> {
         let respect = self.settings.docs.respect_gitignore;
+        self.changes_jobs += 1;
+        let job = self.changes_jobs;
         let root = match &command {
             Command::ListFiles { project_id }
             | Command::ListChanges { project_id }
@@ -356,13 +441,56 @@ impl Engine {
             Command::ListFiles { .. } => {
                 Box::new(move || super::docs::json(adeline_docs::list_files(&root, respect)))
             }
-            Command::ListChanges { .. } => Box::new(move || super::docs::json(changes(&root)?)),
-            Command::ReadChange { path, .. } => {
-                Box::new(move || super::docs::json(read(&root, &path)?))
+            Command::ListChanges { project_id } => {
+                let job = self
+                    .changes_listings
+                    .get_mut(&project_id)
+                    .map(|listing| listing.start(job));
+                let input = self.input.clone();
+                Box::new(move || {
+                    let (changes, head) = listing(&root)?;
+                    if let Some(job) = job {
+                        let _ = input.send(Input::Listed {
+                            project_id,
+                            job,
+                            changes: changes.clone(),
+                            head,
+                        });
+                    }
+                    super::docs::json(changes)
+                })
+            }
+            Command::ReadChange { project_id, path } => {
+                let known = self
+                    .changes_listings
+                    .get(&project_id)
+                    .and_then(|listing| listing.known(&path));
+                Box::new(move || {
+                    let (start, runs) = (Instant::now(), GIT_RUNS.with(Cell::get));
+                    let file = read_known(&root, &path, known.as_ref());
+                    let bytes = file.as_ref().map_or(0, |file| {
+                        [&file.patch, &file.text]
+                            .map(|s| s.as_ref().map_or(0, String::len))
+                            .iter()
+                            .sum()
+                    });
+                    tracing::event!(
+                        name: "engine.changes.read",
+                        tracing::Level::INFO,
+                        git.runs = GIT_RUNS.with(Cell::get) - runs,
+                        duration.ms = start.elapsed().as_millis(),
+                        reply.bytes = bytes,
+                        "Read a changed file"
+                    );
+                    super::docs::json(file?)
+                })
             }
             Command::WatchChanges { project_id } => {
                 match project_id {
-                    Some(id) => self.changes_watching.insert(client, id),
+                    Some(id) => {
+                        self.changes_listings.entry(id.clone()).or_default();
+                        self.changes_watching.insert(client, id)
+                    }
                     None => self.changes_watching.remove(&client),
                 };
                 self.watch_docs();
@@ -375,8 +503,14 @@ impl Engine {
     }
 
     pub(super) fn changes_forget_unwatched(&mut self) {
-        let watched: std::collections::HashSet<&String> = self.changes_watching.values().collect();
+        let watched: HashSet<&String> = self.changes_watching.values().collect();
         self.changes_files.retain(|id, _| watched.contains(id));
+        self.changes_listings.retain(|id, _| watched.contains(id));
+        let roots = watched
+            .iter()
+            .filter_map(|id| self.project_root(id).ok())
+            .collect();
+        fast::keep_only(&roots);
         for (id, generation) in &mut self.changes_generation {
             if !watched.contains(id) {
                 *generation += 1;
@@ -384,16 +518,52 @@ impl Engine {
         }
     }
 
+    pub(super) fn changes_events(&mut self, paths: &[PathBuf]) {
+        let watched: HashSet<String> = self.changes_watching.values().cloned().collect();
+        for project_id in watched {
+            let Ok(root) = self.project_root(&project_id) else {
+                continue;
+            };
+            let real = root.canonicalize().unwrap_or_else(|_| root.clone());
+            let Some(listing) = self.changes_listings.get_mut(&project_id) else {
+                continue;
+            };
+            for path in paths {
+                let Some(relative) = path
+                    .strip_prefix(&root)
+                    .or_else(|_| path.strip_prefix(&real))
+                    .ok()
+                    .and_then(|p| p.to_str())
+                    .map(|p| p.replace('\\', "/"))
+                else {
+                    continue;
+                };
+                let Some(inside) = relative.strip_prefix(".git/") else {
+                    listing.dirty.insert(relative);
+                    continue;
+                };
+                if inside == "config" {
+                    fast::restart(&root);
+                }
+                let quiet = inside == "index"
+                    || inside.starts_with("objects/")
+                    || inside.starts_with("logs/");
+                if !quiet {
+                    listing.dirty.insert(String::new());
+                }
+            }
+        }
+    }
+
     pub(super) fn changes_settled(&mut self, paths: &[PathBuf]) {
-        let watched: std::collections::HashSet<String> =
-            self.changes_watching.values().cloned().collect();
+        let watched: HashSet<String> = self.changes_watching.values().cloned().collect();
         let respect = self.settings.docs.respect_gitignore;
         for project_id in watched {
             let Ok(root) = self.project_root(&project_id) else {
                 continue;
             };
             let real = root.canonicalize().unwrap_or_else(|_| root.clone());
-            let mut folders = std::collections::HashSet::new();
+            let mut folders = HashSet::new();
             let touched = tokio::task::block_in_place(|| {
                 paths.iter().any(|path| {
                     let Ok(inside) = path
@@ -409,7 +579,15 @@ impl Engine {
                 })
             });
             if !touched {
+                if let Some(listing) = self.changes_listings.get_mut(&project_id) {
+                    listing.dirty.clear();
+                }
                 continue;
+            }
+            self.changes_jobs += 1;
+            let job = self.changes_jobs;
+            if let Some(listing) = self.changes_listings.get_mut(&project_id) {
+                listing.start(job);
             }
             let generation = self
                 .changes_generation
@@ -419,16 +597,29 @@ impl Engine {
             let generation = *generation;
             let input = self.input.clone();
             tokio::task::spawn_blocking(move || {
-                let found = changes(&root).map(|changes| {
+                let found = listing(&root).map(|(changes, head)| {
                     let files = adeline_docs::list_files(&root, respect);
-                    (changes, files)
+                    (changes, head, files)
                 });
                 let _ = input.send(Input::Changes {
                     project_id,
                     generation,
+                    job,
                     found,
                 });
             });
+        }
+    }
+
+    pub(super) fn changes_listed(
+        &mut self,
+        project_id: &str,
+        job: u64,
+        changes: &Changes,
+        head: Option<String>,
+    ) {
+        if let Some(listing) = self.changes_listings.get_mut(project_id) {
+            listing.found(job, changes, head);
         }
     }
 
@@ -436,14 +627,16 @@ impl Engine {
         &mut self,
         project_id: String,
         generation: u64,
-        found: Result<(Changes, Vec<String>), String>,
+        job: u64,
+        found: Result<(Changes, Option<String>, Vec<String>), String>,
     ) {
+        let Ok((changes, head, files)) = found else {
+            return;
+        };
+        self.changes_listed(&project_id, job, &changes, head);
         if self.changes_generation.get(&project_id) != Some(&generation) {
             return;
         }
-        let Ok((changes, files)) = found else {
-            return;
-        };
         let same_files = self.changes_files.get(&project_id) == Some(&files);
         if !same_files {
             self.changes_files.insert(project_id.clone(), files.clone());
@@ -521,6 +714,68 @@ mod tests {
         sh(&root, &["commit", "-qam", "second"]);
         let file = read(&root, "staged.txt").unwrap();
         assert_eq!(file.text.as_deref(), Some("a\nB\n"));
+    }
+
+    #[test]
+    fn reading_without_git_shows_what_git_diff_shows() {
+        let root = repo("adeline-changes-fast");
+        sh(&root, &["config", "core.autocrlf", "true"]);
+        let lines = |edit: usize| {
+            (0..40)
+                .map(|n| {
+                    if n == edit {
+                        "edited\n".to_owned()
+                    } else {
+                        format!("line {n}\n")
+                    }
+                })
+                .collect::<String>()
+        };
+        std::fs::write(root.join("edited.txt"), lines(99)).unwrap();
+        std::fs::write(root.join("crlf.txt"), lines(99).replace('\n', "\r\n")).unwrap();
+        std::fs::write(root.join("no-newline.txt"), "a\nb").unwrap();
+        std::fs::write(root.join("gone.txt"), "x\ny\n").unwrap();
+        std::fs::write(root.join("old.txt"), lines(99)).unwrap();
+        std::fs::write(root.join("same.txt"), "same\n").unwrap();
+        sh(&root, &["add", "."]);
+        sh(&root, &["commit", "-qm", "first"]);
+        std::fs::write(root.join("edited.txt"), lines(3).replace("line 30\n", "")).unwrap();
+        std::fs::write(root.join("crlf.txt"), lines(7).replace('\n', "\r\n")).unwrap();
+        std::fs::write(root.join("no-newline.txt"), "a\nc").unwrap();
+        std::fs::remove_file(root.join("gone.txt")).unwrap();
+        sh(&root, &["mv", "old.txt", "renamed.txt"]);
+        std::fs::write(root.join("renamed.txt"), lines(20)).unwrap();
+        std::fs::write(root.join("new.txt"), "1\n2\n").unwrap();
+        let (found, head) = listing(&root).unwrap();
+        let shown = |patch: Option<String>| {
+            patch.map(|patch| {
+                patch
+                    .lines()
+                    .filter(|line| !line.starts_with("index ") && !line.starts_with("similarity "))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+        };
+        for path in [
+            "edited.txt",
+            "crlf.txt",
+            "no-newline.txt",
+            "gone.txt",
+            "renamed.txt",
+            "new.txt",
+            "same.txt",
+        ] {
+            let known = Known {
+                head: head.clone(),
+                change: found.changes.iter().find(|c| c.path == path).cloned(),
+            };
+            let fast =
+                fast::read(&root, path, &known).unwrap_or_else(|| panic!("{path} needed Git"));
+            let git = read(&root, path).unwrap();
+            assert_eq!(shown(fast.patch), shown(git.patch), "{path}");
+            assert_eq!(fast.text, git.text, "{path}");
+        }
+        fast::keep_only(&HashSet::new());
     }
 
     #[test]

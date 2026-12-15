@@ -9,8 +9,16 @@ use adeline_docs::{Row, Tree};
 use gpui_kit::component::diff::{DiffFile, DiffLineRange, DiffSide, DiffState};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::time::Duration;
 
 mod view;
+
+const BUDGET: usize = 32 * 1024 * 1024;
+const LINE_BYTES: usize = 256;
+const NEIGHBORS: usize = 8;
+const READS: usize = 4;
+const HOLD: Duration = Duration::from_millis(16);
 
 actions!(
     adeline,
@@ -58,6 +66,14 @@ pub(crate) enum Act {
     DeleteComment(u64),
     LeftPanel,
     ChatPanel,
+}
+
+impl Act {
+    /// Opening a file draws it once it can show it (`changes_hold`), so the
+    /// action itself must not redraw the window.
+    pub(crate) fn opens_file(&self) -> bool {
+        matches!(self, Act::Open(_) | Act::Step { file: true, .. })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -236,17 +252,56 @@ pub(crate) struct Draft {
     existing: Option<u64>,
 }
 
-#[derive(Clone, Debug)]
+struct Ready {
+    lines: Vec<Line>,
+    diff: bool,
+    source: String,
+    file: Option<DiffFile>,
+}
+
+#[derive(Clone)]
 enum Body {
     Loading,
-    Lines {
-        lines: Vec<Line>,
-        diff: bool,
-        source: String,
-    },
+    Lines(Arc<Ready>),
     Binary,
     TooLarge,
     Failed(String),
+}
+
+impl Body {
+    fn read(path: &str, file: Result<ChangeFile, String>) -> Self {
+        match file {
+            Ok(file) if file.too_large => Body::TooLarge,
+            Ok(file) if file.binary => Body::Binary,
+            Ok(ChangeFile {
+                patch: Some(patch), ..
+            }) => Body::Lines(Arc::new(Ready {
+                lines: patch_lines(&patch),
+                diff: true,
+                file: DiffFile::parse(&patch)
+                    .ok()
+                    .and_then(|files| files.into_iter().next()),
+                source: patch,
+            })),
+            Ok(file) => {
+                let text = file.text.unwrap_or_default();
+                Body::Lines(Arc::new(Ready {
+                    lines: text_lines(&text),
+                    diff: false,
+                    file: Some(DiffFile::unchanged(path.to_owned(), &text)),
+                    source: text,
+                }))
+            }
+            Err(error) => Body::Failed(error),
+        }
+    }
+
+    fn size(&self) -> usize {
+        match self {
+            Body::Lines(ready) => 4 * ready.source.len() + ready.lines.len() * LINE_BYTES,
+            _ => 0,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -267,6 +322,11 @@ pub(crate) struct Project {
     listing: u64,
     changed_since: bool,
     reading: HashMap<String, u64>,
+    order: Vec<String>,
+    prepared: HashMap<String, (Body, u64)>,
+    fetching: HashSet<String>,
+    generation: u64,
+    backward: bool,
 }
 
 impl Project {
@@ -286,14 +346,52 @@ impl Project {
         })
     }
 
-    fn changed_in_order(&self) -> Vec<String> {
-        let tree = Tree::new(self.listed.changes.iter().map(|c| c.path.clone()).collect());
+    fn list(&mut self, listed: Listed) {
+        let tree = Tree::new(listed.changes.iter().map(|c| c.path.clone()).collect());
         let all: HashSet<String> = tree.folders().into_iter().collect();
-        tree.rows(&all)
+        self.order = tree
+            .rows(&all)
             .into_iter()
             .filter(|row| !row.folder)
             .map(|row| row.path)
-            .collect()
+            .collect();
+        self.listed = listed;
+        self.loaded = true;
+    }
+
+    fn forget(&mut self) {
+        self.generation += 1;
+        self.prepared.clear();
+        self.fetching.clear();
+    }
+
+    fn wanted(&self, in_changes: bool) -> Vec<String> {
+        let order = &self.order;
+        if !in_changes || order.len() <= NEIGHBORS {
+            return order
+                .iter()
+                .take(if in_changes { NEIGHBORS } else { 1 })
+                .cloned()
+                .collect();
+        }
+        let at = self
+            .open
+            .as_ref()
+            .and_then(|open| order.iter().position(|p| p == open))
+            .unwrap_or(0);
+        let step = |offset: usize, ahead: bool| {
+            let n = order.len();
+            let back = ahead == self.backward;
+            order[if back {
+                (at + n - offset % n) % n
+            } else {
+                (at + offset) % n
+            }]
+            .clone()
+        };
+        let mut wanted: Vec<String> = (1..=NEIGHBORS - 2).map(|d| step(d, true)).collect();
+        wanted.extend((1..=2).map(|d| step(d, false)));
+        wanted
     }
 
     pub(crate) fn totals(&self) -> Option<(usize, usize)> {
@@ -323,6 +421,10 @@ pub(crate) struct Changes {
     watching: Option<(String, String)>,
     shown: Option<(String, String)>,
     demo: HashMap<String, Value>,
+    stamp: u64,
+    hold: Option<Task<()>>,
+    #[cfg(feature = "control")]
+    pub(crate) reads: (u64, usize),
 }
 
 impl Changes {
@@ -347,6 +449,10 @@ impl Changes {
             watching: None,
             shown: None,
             demo: HashMap::new(),
+            stamp: 0,
+            hold: None,
+            #[cfg(feature = "control")]
+            reads: (0, 0),
         }
     }
 }
@@ -464,6 +570,9 @@ impl Adeline {
         if self.changes.watching == wanted {
             return;
         }
+        if wanted.is_none() {
+            self.changes.projects.values_mut().for_each(Project::forget);
+        }
         if let Some((machine, id)) = self.changes.watching.take()
             && wanted.as_ref().is_none_or(|(m, _)| *m != machine)
         {
@@ -496,6 +605,11 @@ impl Adeline {
     }
 
     pub(super) fn changes_connected(&mut self, machine: &str) {
+        self.changes
+            .projects
+            .values_mut()
+            .filter(|project| project.machine == machine)
+            .for_each(Project::forget);
         if self
             .changes
             .watching
@@ -564,15 +678,13 @@ impl Adeline {
                 }
                 if let Some(project) = app.changes.projects.get_mut(&key) {
                     match parse(result) {
-                        Ok(listed) => {
-                            project.listed = listed;
-                            project.loaded = true;
-                        }
+                        Ok(listed) => project.list(listed),
                         Err(error) => project.error = Some(error),
                     }
                 }
                 app.changes_refresh_rows(cx);
                 app.changes_recheck(&key, cx);
+                app.changes_prefetch(&key, cx);
             },
         );
     }
@@ -589,8 +701,8 @@ impl Adeline {
         let Some(project) = self.changes.projects.get_mut(&key) else {
             return;
         };
-        project.listed = listed;
-        project.loaded = true;
+        project.list(listed);
+        project.forget();
         project.error = None;
         project.changed_since = true;
         if let Some(files) = files {
@@ -598,6 +710,7 @@ impl Adeline {
         }
         self.changes_refresh_rows(cx);
         self.changes_recheck(&key, cx);
+        self.changes_prefetch(&key, cx);
     }
 
     pub(super) fn changes_refresh_rows(&mut self, cx: &mut Context<Self>) {
@@ -671,12 +784,23 @@ impl Adeline {
         self.changes_project().chat = chat;
     }
 
-    fn changes_open(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn changes_open(&mut self, path: &str, _: &mut Window, cx: &mut Context<Self>) {
         let key = self.changes_key();
+        self.changes.stamp += 1;
+        let stamp = self.changes.stamp;
         let project = self.changes_project();
         project.open = Some(path.to_owned());
         project.cursor = Some(path.to_owned());
-        if project.body.as_ref().is_none_or(|(p, _)| p != path) {
+        let prepared = project.prepared.get_mut(path).map(|(body, used)| {
+            *used = stamp;
+            body.clone()
+        });
+        let load = prepared.is_none() && !project.fetching.contains(path);
+        if let Some(body) = prepared {
+            project.body = Some((path.to_owned(), body));
+            self.changes.shown = None;
+            self.changes_show(cx);
+        } else if project.body.as_ref().is_none_or(|(p, _)| p != path) {
             project.body = Some((path.to_owned(), Body::Loading));
         }
         if let Some(draft) = &self.changes.editing
@@ -684,15 +808,94 @@ impl Adeline {
         {
             self.changes.editing = None;
         }
-        self.changes_load(&key, path, window, cx);
-        cx.notify();
+        if load {
+            self.changes_load(&key, path, cx);
+        }
+        self.changes_prefetch(&key, cx);
+        if self.changes.projects[&key].prepared.contains_key(path) {
+            self.changes.hold = None;
+            cx.notify();
+        } else {
+            self.changes_hold(cx);
+        }
     }
 
-    fn changes_load(&mut self, key: &str, path: &str, _: &mut Window, cx: &mut Context<Self>) {
+    /// Draws a file that is still loading one frame late, so a quick read
+    /// shows in the first frame without a loading frame before it.
+    fn changes_hold(&mut self, cx: &mut Context<Self>) {
+        self.changes.hold = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(HOLD).await;
+            let _ = this.update(cx, |app, cx| {
+                app.changes.hold = None;
+                cx.notify();
+            });
+        }));
+    }
+
+    fn changes_prefetch(&mut self, key: &str, cx: &mut Context<Self>) {
+        let in_changes = self.section == Section::Changes && self.changes_key() == key;
+        let Some(project) = self.changes.projects.get(key) else {
+            return;
+        };
+        let mut slots = READS.saturating_sub(project.fetching.len());
+        let wanted: Vec<String> = project
+            .wanted(in_changes)
+            .into_iter()
+            .filter(|path| !project.prepared.contains_key(path) && !project.fetching.contains(path))
+            .collect();
+        for path in wanted {
+            if slots == 0 {
+                break;
+            }
+            slots -= 1;
+            self.changes_load(key, &path, cx);
+        }
+    }
+
+    fn changes_store(&mut self, key: &str, path: &str, body: Body) {
+        self.changes.stamp += 1;
+        let stamp = self.changes.stamp;
+        let Some(project) = self.changes.projects.get_mut(key) else {
+            return;
+        };
+        project.prepared.insert(path.to_owned(), (body, stamp));
+        let open = (
+            self.changes_key(),
+            self.changes_open_path().map(str::to_owned),
+        );
+        loop {
+            let entries = self.changes.projects.iter().flat_map(|(key, project)| {
+                project
+                    .prepared
+                    .iter()
+                    .map(move |(path, (body, used))| (key, path, body.size(), *used))
+            });
+            let mut total = 0;
+            let mut oldest: Option<(&String, &String, u64)> = None;
+            for (key, path, size, used) in entries {
+                total += size;
+                let shown = *key == open.0 && open.1.as_deref() == Some(path.as_str());
+                if !shown && oldest.is_none_or(|(_, _, at)| used < at) {
+                    oldest = Some((key, path, used));
+                }
+            }
+            let Some((key, path, _)) = oldest.filter(|_| total > BUDGET) else {
+                return;
+            };
+            let (key, path) = (key.clone(), path.clone());
+            if let Some(project) = self.changes.projects.get_mut(&key) {
+                project.prepared.remove(&path);
+            }
+        }
+    }
+
+    fn changes_load(&mut self, key: &str, path: &str, cx: &mut Context<Self>) {
         let Some(project) = self.changes.projects.get_mut(key) else {
             return;
         };
         let (machine, id) = (project.machine.clone(), project.id.clone());
+        let generation = project.generation;
+        project.fetching.insert(path.to_owned());
         let reading = project.reading.entry(path.to_owned()).or_default();
         *reading += 1;
         let reading = *reading;
@@ -706,56 +909,72 @@ impl Adeline {
             },
             cx,
             move |app, result, _, cx| {
-                let latest = app
-                    .changes
-                    .projects
-                    .get(&key)
-                    .and_then(|p| p.reading.get(&path));
-                if latest != Some(&reading) {
+                #[cfg(feature = "control")]
+                if let Ok(value) = &result {
+                    let size = |key: &str| value[key].as_str().map_or(0, str::len);
+                    app.changes.reads.0 += 1;
+                    app.changes.reads.1 += size("patch") + size("text");
+                }
+                let current = move |app: &Self, key: &str, path: &str| {
+                    app.changes.projects.get(key).is_some_and(|p| {
+                        p.generation == generation && p.reading.get(path) == Some(&reading)
+                    })
+                };
+                if !current(app, &key, &path) {
                     return;
                 }
-                let body = match parse::<ChangeFile>(result) {
-                    Ok(file) if file.too_large => Body::TooLarge,
-                    Ok(file) if file.binary => Body::Binary,
-                    Ok(ChangeFile {
-                        patch: Some(patch), ..
-                    }) => Body::Lines {
-                        lines: patch_lines(&patch),
-                        diff: true,
-                        source: patch,
-                    },
-                    Ok(file) => {
-                        let text = file.text.unwrap_or_default();
-                        Body::Lines {
-                            lines: text_lines(&text),
-                            diff: false,
-                            source: text,
+                let file = parse::<ChangeFile>(result);
+                let reading = cx.background_spawn({
+                    let path = path.clone();
+                    async move { Body::read(&path, file) }
+                });
+                cx.spawn(async move |this, cx| {
+                    let body = reading.await;
+                    let _ = this.update(cx, |app, cx| {
+                        if current(app, &key, &path) {
+                            app.changes_read(&key, &path, body, cx);
                         }
-                    }
-                    Err(error) => Body::Failed(error),
-                };
-                app.changes_mark_stale(&key, &path, &body);
-                let Some(project) = app.changes.projects.get_mut(&key) else {
-                    return;
-                };
-                if project.open.as_deref() != Some(&path) {
-                    cx.notify();
-                    return;
-                }
-                let same = match (&project.body, &body) {
-                    (Some((p, Body::Lines { source: a, .. })), Body::Lines { source: b, .. }) => {
-                        *p == path && a == b
-                    }
-                    _ => false,
-                };
-                project.body = Some((path.clone(), body));
-                if !same {
-                    app.changes.shown = None;
-                }
-                app.changes_show(cx);
-                cx.notify();
+                    });
+                })
+                .detach();
             },
         );
+    }
+
+    fn changes_read(&mut self, key: &str, path: &str, body: Body, cx: &mut Context<Self>) {
+        self.changes_mark_stale(key, path, &body);
+        if let Some(project) = self.changes.projects.get_mut(key) {
+            project.fetching.remove(path);
+        }
+        if !matches!(body, Body::Failed(_)) {
+            self.changes_store(key, path, body.clone());
+        }
+        let Some(project) = self.changes.projects.get_mut(key) else {
+            return;
+        };
+        let open = project.open.as_deref() == Some(path);
+        if open {
+            let same = match (&project.body, &body) {
+                (Some((p, Body::Lines(a))), Body::Lines(b)) => p == path && a.source == b.source,
+                _ => false,
+            };
+            project.body = Some((path.to_owned(), body));
+            if !same {
+                self.changes.shown = None;
+            }
+            self.changes_show(cx);
+        }
+        self.changes_prefetch(key, cx);
+        if open
+            || self
+                .changes
+                .comments
+                .iter()
+                .any(|c| c.key == key && c.path == path)
+        {
+            self.changes.hold = None;
+            cx.notify();
+        }
     }
 
     fn changes_show(&mut self, cx: &mut Context<Self>) {
@@ -770,12 +989,7 @@ impl Adeline {
             return;
         }
         let file = match body {
-            Body::Lines {
-                diff: true, source, ..
-            } => DiffFile::parse(source)
-                .ok()
-                .and_then(|files| files.into_iter().next()),
-            Body::Lines { source, .. } => Some(DiffFile::unchanged(path.clone(), source)),
+            Body::Lines(ready) => ready.file.clone(),
             _ => None,
         };
         self.changes.shown = Some((key, path.clone()));
@@ -792,26 +1006,27 @@ impl Adeline {
             .filter(|c| c.key == key && c.range.is_some())
             .map(|c| c.path.clone())
             .collect();
-        let open = self
-            .changes
-            .projects
-            .get(key)
-            .and_then(|project| project.open.clone())
+        let Some(project) = self.changes.projects.get(key) else {
+            return;
+        };
+        let open = project
+            .open
+            .clone()
             .filter(|_| self.section == Section::Changes && self.changes_key() == key);
         paths.extend(open);
         paths.sort();
         paths.dedup();
+        paths.retain(|path| {
+            !project.prepared.contains_key(path) && !project.fetching.contains(path)
+        });
         for path in paths {
-            self.defer_with_window(cx, {
-                let key = key.to_owned();
-                move |app, window, cx| app.changes_load(&key, &path, window, cx)
-            });
+            self.changes_load(key, &path, cx);
         }
     }
 
     fn changes_mark_stale(&mut self, key: &str, path: &str, body: &Body) {
         let lines = match body {
-            Body::Lines { lines, .. } => Some(lines),
+            Body::Lines(ready) => Some(&ready.lines),
             _ => None,
         };
         for comment in &mut self.changes.comments {
@@ -893,7 +1108,7 @@ impl Adeline {
             .filter(|(path, _)| *path == draft.path)
             .map(|(_, body)| body.clone());
         let (quoted, diff) = match (&draft.range, &body) {
-            (Some(range), Some(Body::Lines { lines, diff, .. })) => (quote(lines, range), *diff),
+            (Some(range), Some(Body::Lines(ready))) => (quote(&ready.lines, range), ready.diff),
             _ => (Vec::new(), false),
         };
         let id = self.changes.next_comment;
@@ -973,10 +1188,11 @@ impl Adeline {
             });
             return;
         }
-        let Some(project) = self.changes_current() else {
+        let Some(project) = self.changes.projects.get_mut(&self.changes_key()) else {
             return;
         };
-        let changed = project.changed_in_order();
+        project.backward = !forward;
+        let changed = &project.order;
         if changed.is_empty() {
             return;
         }
@@ -991,23 +1207,26 @@ impl Adeline {
             (None, false) => changed.len() - 1,
         };
         let path = changed[next].clone();
-        self.changes_reveal(&path);
+        if self.changes_reveal(&path) {
+            self.changes_refresh_rows(cx);
+        }
         self.changes_open(&path, window, cx);
-        self.changes_refresh_rows(cx);
         window.focus(&self.changes.diff.focus_handle(cx), cx);
     }
 
-    fn changes_reveal(&mut self, path: &str) {
+    fn changes_reveal(&mut self, path: &str) -> bool {
         let project = self.changes_project();
         let parent = adeline_docs::parent(path);
         let mut folder = String::new();
+        let mut opened = false;
         for part in parent.split('/').filter(|p| !p.is_empty()) {
             if !folder.is_empty() {
                 folder.push('/');
             }
             folder.push_str(part);
-            project.expanded.insert(folder.clone());
+            opened |= project.expanded.insert(folder.clone());
         }
+        opened
     }
 
     fn changes_setting(&mut self, act: &Act, window: &mut Window, cx: &mut Context<Self>) {
@@ -1029,6 +1248,7 @@ impl Adeline {
     }
 
     pub(super) fn changes_act(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) {
+        let notify = !act.opens_file();
         match act {
             Act::Open(path) => {
                 self.changes_open(&path, window, cx);
@@ -1045,7 +1265,7 @@ impl Adeline {
                 self.changes_project();
                 let first = self
                     .changes_current()
-                    .and_then(|p| p.changed_in_order().into_iter().next());
+                    .and_then(|p| p.order.first().cloned());
                 if let Some(path) = &first {
                     self.changes_reveal(path);
                 }
@@ -1097,7 +1317,9 @@ impl Adeline {
                 self.changes_setting(&act, window, cx);
             }
         }
-        cx.notify();
+        if notify {
+            cx.notify();
+        }
     }
 
     pub(super) fn changes_actions(&self, content: Div, cx: &Context<Self>) -> Div {
@@ -1127,6 +1349,34 @@ impl Adeline {
                 Action::Docs(docs::Act::Chooser),
                 cx,
             ))
+    }
+}
+
+#[cfg(feature = "control")]
+impl Adeline {
+    pub(crate) fn changes_prepared(&self, path: &str) -> bool {
+        self.changes_current()
+            .and_then(|project| project.prepared.get(path))
+            .is_some_and(|(body, _)| matches!(body, Body::Lines(_)))
+    }
+
+    pub(crate) fn changes_forget(&mut self, path: &str) {
+        let project = self.changes_project();
+        project.prepared.remove(path);
+        project.fetching.remove(path);
+        *project.reading.entry(path.to_owned()).or_default() += 1;
+    }
+
+    pub fn changes_shows(&self, path: &str, line: &str, cx: &App) -> bool {
+        let open = self.section == Section::Changes && self.changes_open_path() == Some(path);
+        let diff = self.changes.diff.read(cx);
+        open && diff.files().first().is_some_and(|file| {
+            file.path().as_ref() == path && file.source_lines().any(|(_, text)| text.contains(line))
+        })
+    }
+
+    pub(crate) fn changes_diff_state(&self) -> Entity<DiffState> {
+        self.changes.diff.clone()
     }
 }
 

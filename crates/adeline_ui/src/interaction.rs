@@ -143,7 +143,9 @@ impl Adeline {
                 window.focus(&self.focus, cx);
             }
         }
-        cx.notify();
+        if !matches!(&changed, Action::Changes(act) if act.opens_file()) {
+            cx.notify();
+        }
     }
 
     fn act_project(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
