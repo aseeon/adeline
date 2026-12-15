@@ -164,6 +164,26 @@ fn copy_code_block(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn activity_follows_a_long_chat_without_building_offscreen_buttons(cx: &mut TestAppContext) {
+    let mut ui = Ui::demo(cx, false);
+    ui.press("ctrl-n ctrl-l");
+    for turn in 1..=16 {
+        ui.input(&format!("Prompt number {turn}"));
+        ui.press("enter");
+    }
+    ui.press("ctrl-shift-i");
+    ui.named("Prompt number 16");
+    ui.resize(1100., 760.);
+    assert!(
+        !ui.elements()
+            .iter()
+            .any(|e| e.label() == Some("Prompt number 2"))
+    );
+    ui.activate("Prompt number 16");
+    ui.named("Show in chat");
+}
+
+#[gpui_kit::test]
 fn expanded_activity_row_shows_the_whole_command(cx: &mut TestAppContext) {
     let mut ui = Ui::demo(cx, false);
     ui.open_chat("Keep search text when changing filters");

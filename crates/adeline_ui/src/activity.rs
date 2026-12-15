@@ -9,19 +9,61 @@ use gpui_kit::component::{
     ActiveTheme as _, Selectable as _, Sizable as _, button::ButtonVariants as _,
     scroll::Scrollbar, tooltip::Tooltip,
 };
-use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 
-#[derive(Default)]
+const ROW_HEIGHT: f32 = 28.;
+
 pub(super) struct ActivityPanel {
     expanded: HashSet<String>,
     pub(super) lit: Option<usize>,
     hovered: Option<String>,
-    scroll: ScrollHandle,
-    synced: RefCell<(String, usize, bool)>,
+    scroll: ListState,
+    thread: String,
+    following: bool,
+    typography: fonts::Typography,
+}
+
+impl Default for ActivityPanel {
+    fn default() -> Self {
+        Self {
+            expanded: HashSet::new(),
+            lit: None,
+            hovered: None,
+            scroll: ListState::new(0, ListAlignment::Top, px(100.)),
+            thread: String::new(),
+            following: false,
+            typography: fonts::typography(),
+        }
+    }
 }
 
 impl ActivityPanel {
+    fn sync(&mut self, thread: &str, count: usize, following: bool) {
+        let previous = self.scroll.item_count();
+        let changed = self.thread != thread;
+        let typography = fonts::typography();
+        if changed {
+            thread.clone_into(&mut self.thread);
+            self.scroll.reset_with_uniform_height(count, dp(ROW_HEIGHT));
+        } else {
+            if count != previous {
+                let start = previous.min(count);
+                self.scroll.splice(start..previous, count - start);
+            }
+            if self.typography != typography {
+                self.scroll.remeasure();
+            }
+        }
+        self.typography = typography;
+        if following && (changed || count != previous || !self.following) {
+            self.scroll.set_follow_mode(FollowMode::Tail);
+        } else if !following && self.following {
+            self.scroll.set_follow_mode(FollowMode::Normal);
+        }
+        self.following = following;
+    }
+
     pub(super) fn reset(&mut self) {
         self.expanded.clear();
         self.lit = None;
@@ -30,35 +72,30 @@ impl ActivityPanel {
 }
 
 #[derive(Debug, PartialEq)]
-enum Entry<'a> {
+enum Entry {
     Turn { number: usize, message: usize },
     Prompt(usize),
-    Reply { message: usize, text: &'a str },
+    Reply { message: usize, range: Range<usize> },
     Call(usize),
 }
 
-fn push_reply<'a>(
-    entries: &mut Vec<Entry<'a>>,
-    thread: &'a Thread,
-    message: usize,
-    from: usize,
-    to: usize,
-) {
+fn push_reply(entries: &mut Vec<Entry>, thread: &Thread, message: usize, from: usize, to: usize) {
     let text = &thread.messages[message].text;
-    if let Some(part) = text
-        .get(from.min(text.len())..to.min(text.len()))
-        .map(str::trim)
-        .filter(|part| !part.is_empty())
+    let range = from.min(text.len())..to.min(text.len());
+    if text
+        .get(range.clone())
+        .is_some_and(|part| !part.trim().is_empty())
     {
-        entries.push(Entry::Reply {
-            message,
-            text: part,
-        });
+        entries.push(Entry::Reply { message, range });
     }
 }
 
-fn timeline(thread: &Thread) -> Vec<Entry<'_>> {
+fn timeline(thread: &Thread) -> Vec<Entry> {
     let mut entries = Vec::new();
+    let mut calls = HashMap::<_, Vec<usize>>::new();
+    for (ix, call) in thread.activity.iter().enumerate() {
+        calls.entry(call.turn).or_default().push(ix);
+    }
     let prompts: Vec<usize> = (0..thread.messages.len())
         .filter(|&i| thread.messages[i].role == MessageRole::User)
         .collect();
@@ -77,10 +114,8 @@ fn timeline(thread: &Thread) -> Vec<Entry<'_>> {
             (prompt + 1..end).filter(|&i| thread.messages[i].role == MessageRole::Assistant);
         let reply = replies.next();
         let mut written = 0;
-        for (ix, call) in thread.activity.iter().enumerate() {
-            if call.turn != Some(prompt) {
-                continue;
-            }
+        for ix in calls.remove(&Some(prompt)).unwrap_or_default() {
+            let call = &thread.activity[ix];
             if let Some(reply) = reply
                 && call.kind.starts_with("tool:")
             {
@@ -97,12 +132,11 @@ fn timeline(thread: &Thread) -> Vec<Entry<'_>> {
         }
     }
     entries.extend(
-        thread
-            .activity
-            .iter()
-            .enumerate()
-            .filter(|(_, call)| call.turn.is_none())
-            .map(|(ix, _)| Entry::Call(ix)),
+        calls
+            .remove(&None)
+            .unwrap_or_default()
+            .into_iter()
+            .map(Entry::Call),
     );
     entries
 }
@@ -245,7 +279,7 @@ pub(super) fn jump_to_latest(id: &'static str, cx: &Context<Adeline>) -> impl In
             .shadow_md()
             .on_click(cx.listener(|app, _, _, cx| {
                 app.transcript.update(cx, |view, cx| view.follow(cx));
-                app.activity.scroll.scroll_to_bottom();
+                app.activity.scroll.set_follow_mode(FollowMode::Tail);
                 app.activity.lit = None;
                 cx.notify();
             })),
@@ -253,16 +287,17 @@ pub(super) fn jump_to_latest(id: &'static str, cx: &Context<Adeline>) -> impl In
 }
 
 impl Adeline {
-    pub(super) fn activity_panel(&self, cx: &Context<Self>) -> Stateful<Div> {
+    pub(super) fn activity_panel(&mut self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let panel = col()
             .id("agent-activity-panel")
+            .test_support()
             .role(Role::Group)
             .aria_label("Agent activity panel")
             .relative()
             .size_full()
             .text_color(theme::islands(cx).fg2)
             .children(self.changes_summary(cx));
-        let Some(thread) = self.selected.map(|ix| &self.workspace().threads[ix]) else {
+        let Some(index) = self.selected else {
             return panel.child(
                 div()
                     .px(dp(16.))
@@ -271,37 +306,32 @@ impl Adeline {
                     .child("Start a chat to see agent activity."),
             );
         };
+        let thread = &self.projects[self.project].threads[index];
         let entries = timeline(thread);
         let following = self.transcript.read(cx).following();
-        {
-            let mut synced = self.activity.synced.borrow_mut();
-            let current = (thread.id.clone(), entries.len(), following);
-            if following && *synced != current {
-                self.activity.scroll.scroll_to_bottom();
+        self.activity.sync(&thread.id, entries.len(), following);
+        let empty = entries.is_empty();
+        let owner = cx.weak_entity();
+        let rows = list(self.activity.scroll.clone(), move |ix, _, cx| {
+            owner
+                .update(cx, |app, cx| {
+                    let thread = &app.workspace().threads[index];
+                    app.activity_row(thread, ix, &entries[ix], cx)
+                })
+                .unwrap_or_else(|_| div().into_any_element())
+        })
+        .size_full()
+        .pl(dp(8.))
+        .pr(theme::SCROLLBAR_TRACK)
+        .pb_2();
+        let scroll = self.activity.scroll.clone();
+        let width = scroll.viewport_bounds().size.width;
+        let estimate = chat::size_probe(move |_, _| {
+            if scroll.viewport_bounds().size.width != width {
+                scroll.with_uniform_item_height(dp(ROW_HEIGHT));
             }
-            *synced = current;
-        };
-        let list = if entries.is_empty() {
-            col().child(
-                div()
-                    .px(dp(16.))
-                    .text_size(dp(theme::T_UI))
-                    .text_color(theme::islands(cx).fg3)
-                    .child("No activity yet."),
-            )
-        } else {
-            col()
-                .w_full()
-                .pl(dp(8.))
-                .pr(theme::SCROLLBAR_TRACK)
-                .pb_2()
-                .children(
-                    entries
-                        .iter()
-                        .map(|entry| self.activity_row(thread, entry, cx)),
-                )
-        };
-        let jump = (!following && !entries.is_empty()).then(|| {
+        });
+        let jump = (!following && !empty).then(|| {
             div()
                 .absolute()
                 .left_0()
@@ -318,15 +348,23 @@ impl Adeline {
                     .relative()
                     .flex_1()
                     .min_h_0()
-                    .child(
-                        div()
-                            .id("activity-scroll")
-                            .size_full()
-                            .overflow_y_scroll()
-                            .track_scroll(&self.activity.scroll)
-                            .child(list),
+                    .when_else(
+                        empty,
+                        |pane| {
+                            pane.child(
+                                div()
+                                    .px(dp(16.))
+                                    .text_size(dp(theme::T_UI))
+                                    .text_color(theme::islands(cx).fg3)
+                                    .child("No activity yet."),
+                            )
+                        },
+                        |pane| {
+                            pane.child(rows)
+                                .child(estimate)
+                                .child(Scrollbar::vertical(&self.activity.scroll))
+                        },
                     )
-                    .child(Scrollbar::vertical(&self.activity.scroll))
                     .children(jump),
             )
             .child(
@@ -396,7 +434,13 @@ impl Adeline {
             .children(cells.into_iter().map(cell))
     }
 
-    fn activity_row(&self, thread: &Thread, entry: &Entry<'_>, cx: &Context<Self>) -> AnyElement {
+    fn activity_row(
+        &self,
+        thread: &Thread,
+        ix: usize,
+        entry: &Entry,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let theme = cx.theme();
         let RowParts {
             key,
@@ -416,7 +460,7 @@ impl Adeline {
         let mut button = Button::new(SharedString::from(format!("activity:{key}")))
             .ghost()
             .small()
-            .h(dp(28.))
+            .h(dp(ROW_HEIGHT))
             .w_full()
             .selected(expanded)
             .accessibility_label(first_line(&label).to_owned())
@@ -460,6 +504,7 @@ impl Adeline {
             )
             .on_click(cx.listener(move |app, _, _, cx| {
                 toggle_member(&mut app.activity.expanded, toggle.clone());
+                app.activity.scroll.remeasure_items(ix..ix + 1);
                 cx.notify();
             }))
             .on_hover(cx.listener(move |app, hovered: &bool, _, cx| {
@@ -481,13 +526,13 @@ impl Adeline {
     fn entry_parts<'a>(
         &self,
         thread: &'a Thread,
-        entry: &Entry<'a>,
+        entry: &Entry,
         cx: &Context<Self>,
     ) -> Result<RowParts<'a>, AnyElement> {
         match *entry {
             Entry::Turn { number, message } => Err(self.turn_header(thread, number, message, cx)),
             Entry::Prompt(message) => Ok(self.prompt_parts(thread, message, cx)),
-            Entry::Reply { message, text } => Ok(self.reply_parts(thread, message, text, cx)),
+            Entry::Reply { message, ref range } => Ok(self.reply_parts(thread, message, range, cx)),
             Entry::Call(ix) => Ok(self.call_parts(thread, ix, cx)),
         }
     }
@@ -501,6 +546,7 @@ impl Adeline {
     ) -> AnyElement {
         let theme = cx.theme();
         row()
+            .w_full()
             .pt(dp(if number == 1 { 4. } else { 18. }))
             .pb(dp(4.))
             .px_2()
@@ -559,12 +605,12 @@ impl Adeline {
         &self,
         thread: &'a Thread,
         message: usize,
-        text: &'a str,
+        range: &Range<usize>,
         cx: &Context<Self>,
     ) -> RowParts<'a> {
-        let start = text.as_ptr() as usize - thread.messages[message].text.as_ptr() as usize;
+        let text = thread.messages[message].text[range.clone()].trim();
         RowParts {
-            key: format!("{}:reply:{message}:{start}", thread.id),
+            key: format!("{}:reply:{message}:{}", thread.id, range.start),
             glyph: agent_mark(self.agent_icon(&thread.provider, cx))
                 .size(dp(14.))
                 .into_any_element(),
@@ -805,17 +851,17 @@ mod tests {
                 Entry::Prompt(0),
                 Entry::Reply {
                     message: 1,
-                    text: "Looking first."
+                    range: 0..14
                 },
                 Entry::Call(0),
                 Entry::Reply {
                     message: 1,
-                    text: "Found it."
+                    range: 14..24
                 },
                 Entry::Call(1),
                 Entry::Reply {
                     message: 1,
-                    text: "Done."
+                    range: 24..30
                 },
                 Entry::Call(2),
             ]

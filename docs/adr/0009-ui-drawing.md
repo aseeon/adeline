@@ -17,6 +17,8 @@ GPUI redraws a notified view and every view above it, and a cached view that red
 - Sizes are in rems.
 - Chat rows and section labels, which include the gap above them, have fixed heights. The list places its stacked labels by arithmetic. A label sticks once its natural place reaches its slot, like CSS `sticky` with a top of the slot times the label height. The current section is the last one to stick.
 - Transcript rows keep the height they last measured at the list's current width, and measure again after `Transcript::sync` or `invalidate`.
+- Activity uses a GPUI list because each streamed chunk redraws the panel. It groups calls by turn once and builds buttons only near the viewport. Reply rows store byte ranges so they can read their text when drawn. The list follows the transcript to the end and remeasures a row when it expands or collapses.
+- GPUI clears estimated row heights on the first layout and whenever the list changes width. Activity restores those estimates after layout so the scrollbar covers the whole chat.
 - A reply keeps its own text view, which gets only the newly streamed tail (`Thread::stream` only appends). The Kit then parses only the last block again, not the whole reply. The view's key includes `created_at`, so a reply replaced at the same index starts a new view.
 - Looping animations run at `ANIMATION_FPS`, and `spinner` is the Kit's `Spinner` with that cap.
 

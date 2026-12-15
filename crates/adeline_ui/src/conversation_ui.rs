@@ -973,7 +973,7 @@ impl Adeline {
         )
     }
 
-    pub(super) fn right_panel(&self, cx: &Context<Self>) -> AnyElement {
+    pub(super) fn right_panel(&mut self, cx: &Context<Self>) -> AnyElement {
         let body = match self.side_tab {
             panes::SideTab::Traffic if self.verbose => self.traffic_panel(cx),
             panes::SideTab::Plan => self.plan_panel(cx),
