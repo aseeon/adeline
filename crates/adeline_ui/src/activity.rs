@@ -20,6 +20,7 @@ pub(super) struct ActivityPanel {
     hovered: Option<String>,
     scroll: ListState,
     thread: String,
+    entries: Vec<Entry>,
     following: bool,
     typography: fonts::Typography,
 }
@@ -32,6 +33,7 @@ impl Default for ActivityPanel {
             hovered: None,
             scroll: ListState::new(0, ListAlignment::Top, px(100.)),
             thread: String::new(),
+            entries: Vec::new(),
             following: false,
             typography: fonts::typography(),
         }
@@ -39,16 +41,22 @@ impl Default for ActivityPanel {
 }
 
 impl ActivityPanel {
-    fn sync(&mut self, thread: &str, count: usize, following: bool) {
-        let previous = self.scroll.item_count();
+    fn sync(&mut self, thread: &str, entries: &[Entry], following: bool) {
+        let previous = self.entries.len();
+        let count = entries.len();
         let changed = self.thread != thread;
         let typography = fonts::typography();
         if changed {
             thread.clone_into(&mut self.thread);
             self.scroll.reset_with_uniform_height(count, dp(ROW_HEIGHT));
         } else {
-            if count != previous {
-                let start = previous.min(count);
+            let start = self
+                .entries
+                .iter()
+                .zip(entries)
+                .position(|(old, new)| !old.same_row(new))
+                .unwrap_or(previous.min(count));
+            if start < previous.max(count) {
                 self.scroll.splice(start..previous, count - start);
             }
             if self.typography != typography {
@@ -56,6 +64,7 @@ impl ActivityPanel {
             }
         }
         self.typography = typography;
+        entries.clone_into(&mut self.entries);
         if following && (changed || count != previous || !self.following) {
             self.scroll.set_follow_mode(FollowMode::Tail);
         } else if !following && self.following {
@@ -66,17 +75,33 @@ impl ActivityPanel {
 
     pub(super) fn reset(&mut self) {
         self.expanded.clear();
+        self.thread.clear();
         self.lit = None;
         self.hovered = None;
     }
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 enum Entry {
     Turn { number: usize, message: usize },
     Prompt(usize),
     Reply { message: usize, range: Range<usize> },
     Call(usize),
+}
+
+impl Entry {
+    fn same_row(&self, other: &Self) -> bool {
+        match (self, other) {
+            (
+                Self::Reply { message, range },
+                Self::Reply {
+                    message: m,
+                    range: r,
+                },
+            ) => message == m && range.start == r.start,
+            _ => self == other,
+        }
+    }
 }
 
 fn push_reply(entries: &mut Vec<Entry>, thread: &Thread, message: usize, from: usize, to: usize) {
@@ -306,10 +331,12 @@ impl Adeline {
                     .child("Start a chat to see agent activity."),
             );
         };
-        let thread = &self.projects[self.project].threads[index];
+        let thread = &self.workspace().threads[index];
         let entries = timeline(thread);
+        let id = thread.id.clone();
+        let stats = self.activity_stats(thread, cx);
         let following = self.transcript.read(cx).following();
-        self.activity.sync(&thread.id, entries.len(), following);
+        self.activity.sync(&id, &entries, following);
         let empty = entries.is_empty();
         let owner = cx.weak_entity();
         let rows = list(self.activity.scroll.clone(), move |ix, _, cx| {
@@ -367,13 +394,7 @@ impl Adeline {
                     )
                     .children(jump),
             )
-            .child(
-                div()
-                    .flex_none()
-                    .px(dp(16.))
-                    .py(dp(14.))
-                    .child(self.activity_stats(thread, cx)),
-            )
+            .child(div().flex_none().px(dp(16.)).py(dp(14.)).child(stats))
     }
 
     fn activity_stats(&self, thread: &Thread, cx: &Context<Self>) -> Div {
@@ -456,6 +477,7 @@ impl Adeline {
         };
         let expanded = self.activity.expanded.contains(&key);
         let toggle = key.clone();
+        let clicked = entry.clone();
         let hover_key = key.clone();
         let mut button = Button::new(SharedString::from(format!("activity:{key}")))
             .ghost()
@@ -504,6 +526,12 @@ impl Adeline {
             )
             .on_click(cx.listener(move |app, _, _, cx| {
                 toggle_member(&mut app.activity.expanded, toggle.clone());
+                let ix = app
+                    .activity
+                    .entries
+                    .iter()
+                    .position(|entry| entry.same_row(&clicked))
+                    .unwrap_or(ix);
                 app.activity.scroll.remeasure_items(ix..ix + 1);
                 cx.notify();
             }))
