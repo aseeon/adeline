@@ -22,6 +22,8 @@ These are budgets for ordinary text files up to 256 KiB and 3,000 lines. Apply t
 
 Count the first selection as soon as the tree or Activity summary offers it. Never delay those controls to improve the numbers. Measure time to the first usable tree and first diff from a cold start separately. Neither may regress against v0.4.9 on the same machine.
 
+An unprepared file has no cached text, patch or parsed view in either process. The engine may already know its status and Git base. Count opens that catch an unfinished prefetch as misses. Apply the review target to each navigation pattern separately so repeated opens cannot hide slow first visits.
+
 ## Why prepare files ahead of time
 
 On Windows, v0.4.9 took a median 106 ms from F8 to a visible diff across seven opens. A modified file already uses one Git process. Starting that process on every selection costs most of the wait.
@@ -55,10 +57,10 @@ Prepare a small review in one pass. For large reviews, prepare the files the use
 
 ### Keep the review current
 
-- R10. Invalidate affected paths as soon as the engine observes an edit, replacement, deletion or rename. Include both names of a rename. Keep the existing 300 ms delay for combining list refreshes. Do not wait for that delay to expire before marking cached content stale.
+- R10. Invalidate affected paths as soon as the engine observes an edit, replacement, deletion or rename. Include both names of a rename. Tell watching clients immediately which entries to discard. Keep the existing 300 ms delay for combining list refreshes.
 - R11. Treat timestamps as hints. An edit can preserve the timestamp, file size and line counts. A commit can remove a diff without touching the file. Track the Git base and index as well as worktree events. Cover repositories opened through a subfolder and linked worktrees where Git metadata lives elsewhere.
 - R12. Refresh only affected visible files and files with line comments. Prepare other invalidated files on demand or when they enter the next batch. On a base change, lost watch events or reconnect, discard uncertain entries and reconcile the list. If the watcher fails, use fresh reads until it recovers.
-- R13. Tag requests and replies with the project generation and path revision. Reject late results after an invalidation, project switch or reconnect. In an A → B → A sequence, only the latest valid A may replace the view. A background reply must never change the selection.
+- R13. Tag requests and replies with the project generation and path revision. Discard a batch entry if its path changed while Git was reading it. Reject late results after an invalidation, project switch or reconnect. In an A → B → A sequence, only the latest valid A may replace the view. A background reply must never change the selection.
 - R14. Preserve saved quotes and mark comments stale when their lines change. Never attach a new comment to invalidated lines. If a refresh fails, show the error and allow retry. Keep binary, oversized, missing and unreadable files distinct. Preserve rename detection, literal path handling and project boundaries.
 
 ## Implementation order
@@ -70,10 +72,12 @@ Prepare a small review in one pass. For large reviews, prepare the files the use
 
 ## Acceptance checks
 
-- Benchmark a release build on Windows and macOS with the three workloads above. Repeat each scenario at least 100 times per machine. Report median and p95, hit rate, peak memory, Git starts and bytes transferred. Include first opens, random jumps, sequential review at five files per second and immediate reversals. Report misses separately as well as in the review totals.
+- Benchmark a release build on Windows and macOS with the three project sizes above. Use the same files and input sequence for the baseline and candidate. Include an unchanged file, an untracked file, a rename and a deletion. Report each kind separately.
+- Collect at least 100 opens per scenario on each machine. Include first opens, random jumps, sequential review at five files per second and immediate reversals. Report median and p95, hit rate, peak memory, Git starts and bytes transferred. Report misses separately as well as in the review totals.
 - Use the real engine and a temporary repository. Start the timer inside Adeline so launching the control client adds no time. Use [keyboard shortcuts](shortcuts.md) to drive the review. Check the expected path and a unique line in the first displayed frame. Keep timing thresholds out of shared CI runners.
 - In [engine tests](../crates/adeline/tests/engine.rs), change B while A is cached. Restore B's timestamp after an edit of equal length. Verify B updates and A stays reusable. Commit externally, switch branches, stage a rename, delete a file and reconnect. Compare the resulting patches and counts with fresh reads.
 - In [UI tests](../crates/adeline/tests/ui.rs), delay replies and switch files, projects and machines with identical paths. Verify the last selection wins, the visible lines match it and stale comments keep their original quotes. Cover a warm remote open with no request and a failed refresh followed by retry.
-- In a large review, exceed both cache budgets through repeated navigation. Verify eviction, bounded memory and continued typing in chat. Check that opening one large file never blocks another selection.
+- In a large review, visit enough files to force eviction in both caches. Verify bounded memory and continued typing in chat. Check that opening one large file never blocks another selection.
+- Stay in Chats while an agent repeatedly edits one file. Verify that summary counts settle and unrelated files stay cached. After edits stop, Git activity must return to idle. Confirm that disabling Changes stops prefetch and releases cached content.
 
 This scope covers reading and reviewing files. It adds no persistent cache, settings, staging commands or new mode.
